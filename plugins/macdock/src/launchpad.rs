@@ -229,6 +229,12 @@ fn scan_start_menu_dir(dir: &Path, depth: usize, seen: &mut usize, by_stem: &mut
             let path_str = path.to_string_lossy();
             if let Some(folder) = crate::apps_model::extract_start_menu_folder(&path_str) {
                 by_stem.insert(key, folder);
+            } else if depth == 0
+                && !key.contains("winrust")
+                && crate::shell::link_target(&path_str)
+                    .is_some_and(|target| crate::apps_model::is_winrust_target_path(&target))
+            {
+                by_stem.insert(key, "winrust".to_string());
             } else {
                 by_stem.remove(&key);
             }

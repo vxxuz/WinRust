@@ -38,24 +38,26 @@ const CULL_PAD_DIP: f32 = 2.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum Category {
-    WindowsSystem = 0,
-    WindowsTools = 1,
-    WindowsAccessories = 2,
-    Accessibility = 3,
-    InternetBrowsers = 4,
-    ProductivityFinance = 5,
-    Social = 6,
-    Creativity = 7,
-    Entertainment = 8,
-    InformationReading = 9,
-    DeveloperTools = 10,
-    Games = 11,
-    Utilities = 12,
-    Other = 13,
+    WinRust = 0,
+    WindowsSystem = 1,
+    WindowsTools = 2,
+    WindowsAccessories = 3,
+    Accessibility = 4,
+    InternetBrowsers = 5,
+    ProductivityFinance = 6,
+    Social = 7,
+    Creativity = 8,
+    Entertainment = 9,
+    InformationReading = 10,
+    DeveloperTools = 11,
+    Games = 12,
+    Utilities = 13,
+    Other = 14,
 }
 
 impl Category {
-    pub const ALL: [Category; 14] = [
+    pub const ALL: [Category; 15] = [
+        Category::WinRust,
         Category::WindowsSystem,
         Category::WindowsTools,
         Category::WindowsAccessories,
@@ -74,6 +76,7 @@ impl Category {
 
     pub const fn i18n_key(self) -> &'static str {
         match self {
+            Category::WinRust => "WinRust",
             Category::WindowsSystem => "Windows System",
             Category::WindowsTools => "Windows Tools",
             Category::WindowsAccessories => "Windows Accessories",
@@ -382,11 +385,55 @@ const TIER1_RULES: &[(Category, &[&str], &[&str], &[&str])] = &[
     ),
 ];
 
-fn classify_tier1(spec: &str) -> Option<Category> {
-    let norm = spec.trim().to_lowercase();
+/// Returns `true` when an `AppsFolder` parsing ID or `.lnk` target path belongs to the WinRust suite
+/// (including `MacDock`, `Arke`, `wintools`, `rtaskmgr-win32`, `photoview`, `rust-settings`, `winrust-disk`, `rs-desktop`, `rs-search`).
+pub fn is_winrust_target_path(spec_or_path: &str) -> bool {
+    let norm = spec_or_path.trim().replace('/', "\\").to_lowercase();
     if norm == "macdock:settings" {
-        return Some(Category::Utilities);
+        return true;
     }
+    let id = norm.strip_prefix("shell:appsfolder\\").unwrap_or(&norm);
+    if any_prefix(id, &["koimsurai.arke", "winrust.", "macdock."]) {
+        return true;
+    }
+    const PATH_SEGMENTS: &[&str] = &[
+        "\\winrust-arke\\",
+        "\\winrust-disk\\",
+        "\\winrust-files\\",
+        "\\wintools\\wintools.exe",
+        "\\rust-settings\\rust-settings.exe",
+        "\\rtaskmgr\\rtaskmgr-win32.exe",
+        "\\rtaskmgr\\rs-du.exe",
+        "\\photoview\\photoview.exe",
+        "\\rs-search\\",
+        "\\rs-desktop\\rs-desktop.exe",
+    ];
+    if PATH_SEGMENTS.iter().any(|seg| id.contains(seg)) {
+        return true;
+    }
+    any_suffix(
+        id,
+        &[
+            "\\arke.exe",
+            "\\wintools.exe",
+            "\\rust-settings.exe",
+            "\\rtaskmgr-win32.exe",
+            "\\rs-du.exe",
+            "\\photoview.exe",
+            "\\rs-launcher.exe",
+            "\\rs-desktop.exe",
+            "\\rs-files.exe",
+            "\\winrust.exe",
+            "\\plugin-launcher.exe",
+        ],
+    )
+}
+
+fn classify_tier1(spec: &str) -> Option<Category> {
+    if is_winrust_target_path(spec) {
+        return Some(Category::WinRust);
+    }
+    let norm = spec.trim().to_lowercase();
     let id = norm.strip_prefix("shell:appsfolder\\").unwrap_or(&norm);
     if id.ends_with(".cpl") || id.ends_with(".msc") {
         return Some(Category::WindowsTools);
@@ -405,6 +452,7 @@ fn folder_matches(folder: &str, patterns: &[&str]) -> bool {
 }
 
 const TIER2_RULES: &[(Category, &[&str])] = &[
+    (Category::WinRust, &["winrust", "winrust*", "macdock", "macdock*", "arke"]),
     (Category::WindowsSystem, &["windows system", "system tools", "sistem windows", "windows 系统"]),
     (
         Category::WindowsTools,
@@ -444,7 +492,7 @@ const TIER2_RULES: &[(Category, &[&str])] = &[
         Category::Utilities,
         &[
             "7-zip", "winrar", "nvidia corporation", "amd*", "intel*", "powertoys*",
-            "macdock", "winrust", "logitech*", "razer*", "corsair*",
+            "logitech*", "razer*", "corsair*",
         ],
     ),
     (
@@ -468,6 +516,10 @@ fn classify_tier2(folder: &str) -> Option<Category> {
 
 // Evaluated most-specific first per taxonomy precedence (A-04 safe for CJK & short ASCII).
 const TIER3_RULES: &[(Category, &[&str])] = &[
+    (
+        Category::WinRust,
+        &["winrust", "macdock", "arke", "rtaskmgr", "photoview"],
+    ),
     (
         Category::DeveloperTools,
         &[
@@ -588,7 +640,7 @@ const TIER3_RULES: &[(Category, &[&str])] = &[
     (
         Category::Utilities,
         &[
-            "macdock", "winrust", "explorer", "7-zip", "winrar", "everything", "powertoys",
+            "explorer", "7-zip", "winrar", "everything", "powertoys",
             "defender", "recovery", "nvidia", "amd", "intel", "msi", "asus", "armoury",
             "predator", "acer", "logitech", "razer", "corsair", "driver", "update", "backup",
             "vpn", "tailscale", "wireguard", "cpu-z", "hwinfo", "afterburner", "rufus",
@@ -690,7 +742,7 @@ fn build_grouped_sections(
     if !recent.is_empty() {
         raw.push((SectionKind::Recent, "Recent", recent));
     }
-    let mut buckets: [Vec<usize>; 14] = std::array::from_fn(|_| Vec::new());
+    let mut buckets: [Vec<usize>; Category::ALL.len()] = std::array::from_fn(|_| Vec::new());
     for (i, meta) in apps.iter().enumerate() {
         buckets[classify(meta).as_usize()].push(i);
     }
@@ -1041,8 +1093,10 @@ mod tests {
     }
 
     #[test]
-    fn category_all_has_14_unique_keys_in_order() {
-        assert_eq!(Category::ALL.len(), 14);
+    fn category_all_has_15_unique_keys_with_winrust_first() {
+        assert_eq!(Category::ALL.len(), 15);
+        assert_eq!(Category::ALL[0], Category::WinRust);
+        assert_eq!(Category::WinRust.i18n_key(), "WinRust");
         let mut seen = HashSet::new();
         for (idx, cat) in Category::ALL.iter().enumerate() {
             assert_eq!(cat.as_usize(), idx);
@@ -1080,7 +1134,7 @@ mod tests {
             ("Discord", r"shell:AppsFolder\com.squirrel.Discord.Discord", Some("Discord Inc"), 2, Social),
             ("Steam", r"shell:AppsFolder\valve.steam", Some("Steam"), 2, Games),
             ("Weather", r"shell:AppsFolder\Microsoft.BingWeather_8wekyb3d8bbwe!App", None, 1, InformationReading),
-            ("MacDock Settings", "macdock:settings", None, 1, Utilities),
+            ("MacDock Settings", "macdock:settings", None, 1, WinRust),
             ("7-Zip File Manager", r"shell:AppsFolder\7zfm.exe", Some("7-Zip"), 2, Utilities),
             ("Activity Tracker", r"shell:AppsFolder\com.acme.tracker", Some("Acme Suite"), 4, Other),
             ("Archive Tool", r"shell:AppsFolder\com.acme.archive", None, 4, Other),
@@ -1338,5 +1392,46 @@ mod tests {
         // Short high-DPI viewport clamps height so top bar is never covered.
         let short = compute_dock_aligned_metrics(500.0, 960.0, 420.0);
         assert_eq!(short.panel_h, 412.0);
+    }
+
+    #[test]
+    fn winrust_suite_grouped_into_dedicated_winrust_section() {
+        let winrust_items = [
+            ("WinRust Notepad", r"shell:AppsFolder\Microsoft.AutoGenerated.1", None),
+            ("WinRust Calculator", r"shell:AppsFolder\Microsoft.AutoGenerated.2", None),
+            ("WinRust Registry Editor", r"shell:AppsFolder\Microsoft.AutoGenerated.3", None),
+            ("WinRust Event Viewer", r"shell:AppsFolder\Microsoft.AutoGenerated.4", None),
+            ("WinRust Device Manager", r"shell:AppsFolder\Microsoft.AutoGenerated.5", None),
+            ("WinRust Disk Management", r"shell:AppsFolder\Microsoft.AutoGenerated.6", None),
+            ("WinRust Player", r"shell:AppsFolder\Microsoft.AutoGenerated.7", None),
+            ("WinRust Notifications", r"shell:AppsFolder\Microsoft.AutoGenerated.8", None),
+            ("WinRust Settings", r"shell:AppsFolder\{6D809377-6AF0-444B-8957-A3773F02200E}\rust-settings\rust-settings.exe", None),
+            ("WinRust Disk", r"shell:AppsFolder\{6D809377-6AF0-444B-8957-A3773F02200E}\winrust-disk\wiztree.exe", None),
+            ("Photo viewer", r"shell:AppsFolder\Microsoft.AutoGenerated.9", Some("winrust")),
+            ("Photo viewer", r"shell:AppsFolder\{6D809377-6AF0-444B-8957-A3773F02200E}\photoview\photoview.exe", None),
+            ("Task manager", r"shell:AppsFolder\{6D809377-6AF0-444B-8957-A3773F02200E}\rtaskmgr\rtaskmgr-win32.exe", None),
+            ("Arke", r"shell:AppsFolder\Koimsurai.Arke", None),
+            ("MacDock Settings", "macdock:settings", None),
+        ];
+        for (name, spec, folder) in winrust_items {
+            assert_eq!(
+                classify_with_folder_hint(name, spec, folder),
+                Category::WinRust,
+                "{name} ({spec}) should be grouped in Category::WinRust"
+            );
+        }
+        // Real third-party WizTree and native Windows Notepad / Task Manager remain in their own categories.
+        assert_eq!(
+            classify_with_folder_hint("WizTree", r"shell:AppsFolder\{6D809377-6AF0-444B-8957-A3773F02200E}\WizTree\WizTree64.exe", None),
+            Category::Other
+        );
+        assert_eq!(
+            classify_with_folder_hint("Notepad", r"shell:AppsFolder\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", None),
+            Category::WindowsAccessories
+        );
+        assert_eq!(
+            classify_with_folder_hint("Task Manager", r"shell:AppsFolder\{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\taskmgr.exe", None),
+            Category::WindowsSystem
+        );
     }
 }
