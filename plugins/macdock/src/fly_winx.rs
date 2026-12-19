@@ -1,8 +1,8 @@
 //! `Win + X` Quick Link power-user menu (`fly_winx.rs`):
-//! - Pure-Rust layout, Dock-aligned geometry (`1:1` outer edges flush with Dock `[left..right]` when
-//!   the Power submenu is open; centered over the Dock when closed; `8 DIP` above Dock), keyboard
-//!   mnemonics (`F, O, V, Y, M, W, K, G, I, A, T, N, E, S, R, U -> L/I/S/H/R/U, D`), and 2-pane
-//!   arrow/Escape FSM compile on both Linux (`cargo test --lib`) and Windows (`topbar.exe`).
+//! - Pure-Rust layout, Dock-aligned fixed 2-panel geometry (`1:1` outer edges always flush with Dock
+//!   `[left..right]`, rata bawah `8 DIP` above Dock), keyboard mnemonics (`F, O, V, Y, M, W, K, G,
+//!   I, A, T, N, E, S, R, P/C [Control Panel], D` + fixed Power panel `L/I/S/H/R/U`), and 2-pane
+//!   arrow/Escape navigation compile on both Linux (`cargo test --lib`) and Windows (`topbar.exe`).
 //! - Win32 `flyout::Content` renderer draws flat uniform `#1C1C2273` translucent Liquid Glass
 //!   (zero vertical gradient, `18 DIP` corner radius, `1px` `#FFFFFF33` rim) matching
 //!   `win-x-quicklink-mockup.svg` 1:1.
@@ -33,7 +33,7 @@ pub enum WinXItem {
     FileExplorer,
     SearchSpotlight,
     RunDialog,
-    PowerSubmenu,
+    ControlPanel,
     DesktopToggle,
 }
 
@@ -54,7 +54,7 @@ impl WinXItem {
         Self::FileExplorer,
         Self::SearchSpotlight,
         Self::RunDialog,
-        Self::PowerSubmenu,
+        Self::ControlPanel,
         Self::DesktopToggle,
     ];
 
@@ -75,7 +75,7 @@ impl WinXItem {
             Self::FileExplorer => "File Explorer",
             Self::SearchSpotlight => "Search (Spotlight)",
             Self::RunDialog => "Run",
-            Self::PowerSubmenu => "Shut down or sign out",
+            Self::ControlPanel => "Control Panel",
             Self::DesktopToggle => "Desktop",
         }
     }
@@ -97,7 +97,7 @@ impl WinXItem {
             Self::FileExplorer => 'E',
             Self::SearchSpotlight => 'S',
             Self::RunDialog => 'R',
-            Self::PowerSubmenu => 'U',
+            Self::ControlPanel => 'P',
             Self::DesktopToggle => 'D',
         }
     }
@@ -115,6 +115,13 @@ impl WinXItem {
 
     pub fn from_mnemonic(c: char) -> Option<(usize, WinXItem)> {
         let up = c.to_ascii_uppercase();
+        if up == 'C' {
+            return Self::ALL
+                .iter()
+                .copied()
+                .enumerate()
+                .find(|(_, it)| *it == Self::ControlPanel);
+        }
         Self::ALL
             .iter()
             .copied()
@@ -220,51 +227,37 @@ impl WinXLayoutMetrics {
     }
 
     /// `(main_x_dip, sub_x_dip, sub_y_dip)`:
-    /// - When `submenu_open == false`, `main_x` centers the main card dead-center over the Dock.
-    /// - When `submenu_open == true`, `main_x == 0.0` (flush with Dock left) and `sub_x + sub_w == total_w`
-    ///   (flush with Dock right), with `sub_y + sub_h == main_h` (rata bawah `8 DIP` above Dock).
-    pub fn card_positions(&self, submenu_open: bool) -> (f32, f32, f32) {
-        let main_x = if submenu_open {
-            0.0
-        } else {
-            ((self.total_w - self.main_w) * 0.5).round()
-        };
+    /// Fixed 2-card layout — `main_x == 0.0` (flush with Dock left) and `sub_x + sub_w == total_w`
+    /// (flush with Dock right), with `sub_y + sub_h == main_h` (rata bawah `8 DIP` above Dock).
+    pub fn card_positions(&self) -> (f32, f32, f32) {
+        let main_x = 0.0;
         let sub_x = self.main_w + WINX_GAP_DIP;
         let sub_y = self.main_h - self.sub_h;
         (main_x, sub_x, sub_y)
     }
 
-    pub fn cards(&self, submenu_open: bool) -> Vec<(f32, f32, f32, f32, f32)> {
-        let (mx, sx, sy) = self.card_positions(submenu_open);
-        if submenu_open {
-            vec![
-                (mx, 0.0, self.main_w, self.main_h, WINX_RADIUS_DIP),
-                (sx, sy, self.sub_w, self.sub_h, WINX_RADIUS_DIP),
-            ]
-        } else {
-            vec![(mx, 0.0, self.main_w, self.main_h, WINX_RADIUS_DIP)]
-        }
+    pub fn cards(&self) -> Vec<(f32, f32, f32, f32, f32)> {
+        let (mx, sx, sy) = self.card_positions();
+        vec![
+            (mx, 0.0, self.main_w, self.main_h, WINX_RADIUS_DIP),
+            (sx, sy, self.sub_w, self.sub_h, WINX_RADIUS_DIP),
+        ]
     }
 
-    pub fn contains_point(&self, submenu_open: bool, x: f32, y: f32) -> bool {
-        let (mx, sx, sy) = self.card_positions(submenu_open);
+    pub fn contains_point(&self, x: f32, y: f32) -> bool {
+        let (mx, sx, sy) = self.card_positions();
         let in_main = x >= mx && x <= mx + self.main_w && y >= 0.0 && y <= self.main_h;
-        let in_sub = submenu_open
-            && x >= sx
-            && x <= sx + self.sub_w
-            && y >= sy
-            && y <= sy + self.sub_h;
+        let in_sub = x >= sx && x <= sx + self.sub_w && y >= sy && y <= sy + self.sub_h;
         in_main || in_sub
     }
 }
 
-/// Pure-Rust interactive state machine for `Win + X`.
+/// Pure-Rust interactive state machine for `Win + X` (fixed 2-card layout: Main + Power).
 #[derive(Clone, Debug)]
 pub struct WinXModel {
     pub metrics: WinXLayoutMetrics,
     pub power_items: Vec<WinXPowerItem>,
     pub main_sel: Option<usize>,
-    pub sub_open: bool,
     pub sub_sel: Option<usize>,
 }
 
@@ -283,7 +276,6 @@ impl WinXModel {
             metrics: WinXLayoutMetrics::compute(dock_w_dip, can_hibernate),
             power_items: WinXPowerItem::visible_items(can_hibernate),
             main_sel: None,
-            sub_open: false,
             sub_sel: None,
         }
     }
@@ -293,29 +285,32 @@ impl WinXModel {
             return WinXOutcome::None;
         }
         let up = ch.to_ascii_uppercase();
-        if self.sub_open {
+        if self.sub_sel.is_some() {
             if let Some(&p) = self.power_items.iter().find(|p| p.mnemonic() == up) {
                 return WinXOutcome::ActivatePower(p);
             }
         }
         if let Some((idx, item)) = WinXItem::from_mnemonic(up) {
+            self.sub_sel = None;
             self.main_sel = Some(idx);
-            if item == WinXItem::PowerSubmenu {
-                self.sub_open = true;
-                self.sub_sel = Some(0);
-                WinXOutcome::Redraw
-            } else {
-                WinXOutcome::ActivateMain(item)
-            }
-        } else {
-            WinXOutcome::None
+            return WinXOutcome::ActivateMain(item);
         }
+        // Classic `Win+X, U` focuses the fixed right-hand Power card so `U -> U/R/S/I/L/H` stays safe;
+        // unambiguous power mnemonics (`L` Lock, `H` Hibernate) also trigger directly.
+        if up == 'U' {
+            self.sub_sel = Some(0);
+            return WinXOutcome::Redraw;
+        }
+        if let Some(&p) = self.power_items.iter().find(|p| p.mnemonic() == up) {
+            return WinXOutcome::ActivatePower(p);
+        }
+        WinXOutcome::None
     }
 
     pub fn handle_key(&mut self, vk: u32) -> WinXOutcome {
         let main_len = WinXItem::ALL.len();
         let sub_len = self.power_items.len();
-        if self.sub_open && self.sub_sel.is_some() {
+        if self.sub_sel.is_some() {
             match vk {
                 Self::VK_UP => {
                     let cur = self.sub_sel.unwrap_or(0);
@@ -328,8 +323,10 @@ impl WinXModel {
                     return WinXOutcome::Redraw;
                 }
                 Self::VK_LEFT => {
-                    self.sub_open = false;
                     self.sub_sel = None;
+                    if self.main_sel.is_none() {
+                        self.main_sel = Some(15);
+                    }
                     return WinXOutcome::Redraw;
                 }
                 Self::VK_HOME => {
@@ -369,26 +366,11 @@ impl WinXModel {
                 self.main_sel = Some(main_len - 1);
                 WinXOutcome::Redraw
             }
-            Self::VK_RIGHT => {
-                if self.main_sel == Some(15) {
-                    self.sub_open = true;
-                    self.sub_sel = Some(0);
-                    WinXOutcome::Redraw
-                } else {
-                    WinXOutcome::None
-                }
-            }
-            Self::VK_LEFT if self.sub_open => {
-                self.sub_open = false;
-                self.sub_sel = None;
+            Self::VK_RIGHT if sub_len > 0 => {
+                self.sub_sel = Some(0);
                 WinXOutcome::Redraw
             }
             Self::VK_RETURN | Self::VK_SPACE => match self.main_sel.and_then(|i| WinXItem::ALL.get(i).copied()) {
-                Some(WinXItem::PowerSubmenu) => {
-                    self.sub_open = !self.sub_open;
-                    self.sub_sel = self.sub_open.then_some(0);
-                    WinXOutcome::Redraw
-                }
                 Some(item) => WinXOutcome::ActivateMain(item),
                 None => WinXOutcome::None,
             },
@@ -397,13 +379,7 @@ impl WinXModel {
     }
 
     pub fn handle_escape(&mut self) -> WinXOutcome {
-        if self.sub_open {
-            self.sub_open = false;
-            self.sub_sel = None;
-            WinXOutcome::Redraw
-        } else {
-            WinXOutcome::Close
-        }
+        WinXOutcome::Close
     }
 }
 
@@ -530,7 +506,15 @@ mod win32_ui {
                 }
                 WinXItem::SearchSpotlight => Cmd::OpenSpotlight,
                 WinXItem::RunDialog => Cmd::Launch("shell:::{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}".into()),
-                WinXItem::PowerSubmenu => Cmd::None,
+                WinXItem::ControlPanel => {
+                    let target = std::env::var_os("SystemRoot")
+                        .map(std::path::PathBuf::from)
+                        .map(|b| b.join(r"System32\control.exe"))
+                        .filter(|p| p.is_file())
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "control.exe".into());
+                    Cmd::Launch(target)
+                }
                 WinXItem::DesktopToggle => {
                     winrust_common::desktop::toggle();
                     Cmd::Close
@@ -675,9 +659,13 @@ mod win32_ui {
                     ui.line(x + 18.4, y + 13.5, x + 14.2, y + 15.7, 1.45, fg);
                     ui.line(x + 14.2, y + 11.3, x + 14.2, y + 15.7, 1.45, fg);
                 }
-                WinXItem::PowerSubmenu => {
-                    ui.outline(cx - 5.4, cy - 4.4, 10.8, 10.8, 5.4, 1.45, fg);
-                    ui.line(cx, y + 6.8, cx, y + 12.8, 1.6, fg);
+                WinXItem::ControlPanel => {
+                    ui.outline(x + 9.5, y + 7.0, 15.0, 13.0, 2.2, 1.35, fg);
+                    ui.line(x + 12.2, y + 11.2, x + 21.8, y + 11.2, 1.25, fg);
+                    let accent = if active { white(0xFF) } else { (0x8A, 0xC4, 0xFF, 0xFF) };
+                    ui.circle(x + 15.2, y + 11.2, 1.7, accent);
+                    ui.line(x + 12.2, y + 15.8, x + 21.8, y + 15.8, 1.25, fg);
+                    ui.circle(x + 19.0, y + 15.8, 1.7, fg);
                 }
                 WinXItem::DesktopToggle => {
                     ui.outline(x + 9.5, y + 7.5, 15.0, 12.0, 2.2, 1.35, fg);
@@ -789,11 +777,11 @@ mod win32_ui {
         }
 
         fn glass_cards(&self) -> Option<Vec<(f32, f32, f32, f32, f32)>> {
-            Some(self.model.metrics.cards(self.model.sub_open))
+            Some(self.model.metrics.cards())
         }
 
         fn outside_cards(&self, p: (f32, f32)) -> bool {
-            !self.model.metrics.contains_point(self.model.sub_open, p.0, p.1)
+            !self.model.metrics.contains_point(p.0, p.1)
         }
 
         fn redraw_on_move(&self) -> bool {
@@ -801,7 +789,7 @@ mod win32_ui {
         }
 
         fn draw(&mut self, ui: &mut Ui) -> f32 {
-            let (mx, sx, sy) = self.model.metrics.card_positions(self.model.sub_open);
+            let (mx, sx, sy) = self.model.metrics.card_positions();
             let mw = self.model.metrics.main_w;
 
             // 1. Header Bar (`Quick Link · Power User` + `[⊞ Win] + [X]`)
@@ -837,30 +825,16 @@ mod win32_ui {
                 let id = ID_MAIN_BASE + idx as u32;
                 let hov = ui.hit(id, row_x + 2.0, ry, row_w - 4.0, 27.0);
                 let kb_sel = self.model.main_sel == Some(idx) && self.model.sub_sel.is_none();
-                let is_power_open = item == WinXItem::PowerSubmenu && self.model.sub_open;
                 let active = hov || kb_sel;
 
                 if active {
                     ui.fill(row_x + 2.0, ry, row_w - 4.0, 27.0, 8.0, (0x0A, 0x84, 0xFF, 0xFF));
-                } else if is_power_open {
-                    ui.fill(row_x + 2.0, ry, row_w - 4.0, 27.0, 8.0, white(0x29));
-                    ui.outline(row_x + 2.0, ry, row_w - 4.0, 27.0, 8.0, 1.0, white(0x38));
                 }
 
                 Self::draw_main_icon(ui, item, row_x, ry, active);
 
-                let keycap_x = if item == WinXItem::PowerSubmenu {
-                    row_x + row_w - 44.0
-                } else {
-                    row_x + row_w - 28.0
-                };
-                Self::draw_keycap(ui, keycap_x, ry + 4.5, item.mnemonic(), active || is_power_open, false);
-
-                if item == WinXItem::PowerSubmenu {
-                    let cx = row_x + row_w - 16.0;
-                    ui.line(cx, ry + 10.0, cx + 4.5, ry + 13.8, 1.6, white(0xF5));
-                    ui.line(cx + 4.5, ry + 13.8, cx, ry + 17.6, 1.6, white(0xF5));
-                }
+                let keycap_x = row_x + row_w - 28.0;
+                Self::draw_keycap(ui, keycap_x, ry + 4.5, item.mnemonic(), active, false);
 
                 let mut right_bound = keycap_x - 8.0;
                 if let Some(sc) = item.shortcut_hint() {
@@ -920,7 +894,7 @@ mod win32_ui {
 
                 let lbl = t(item.label());
                 let max_lbl_w = (right_bound - (row_x + 36.0)).max(60.0);
-                let weight = if active || is_power_open { 600 } else { 500 };
+                let weight = if active { 600 } else { 500 };
                 let col = if active { white(0xFF) } else { (0xF5, 0xF5, 0xF7, 0xFF) };
                 ui.text_mid(row_x + 36.0, ry + 13.5, lbl, 12.5, weight, col, max_lbl_w);
             }
@@ -954,54 +928,52 @@ mod win32_ui {
             ui.text_mid(chip2_x + (chip2_w - c2_tw) * 0.5, cy + 16.0, c2_lbl, 11.5, 600, (0x8A, 0xC4, 0xFF, 0xFF), chip2_w - 8.0);
 
             let cap = if self.arke_installed {
-                "Press key (e.g. Win+X, E -> Arke · Win+X, U, U -> Shut down)"
+                "Press key (e.g. Win+X, E -> Arke · P -> Control Panel)"
             } else {
-                "Press key (e.g. Win+X, E -> Files · Win+X, U, U -> Shut down)"
+                "Press key (e.g. Win+X, E -> Files · P -> Control Panel)"
             };
             let cap_w = ui.text_w(cap, 9.8, 400).min(mw - 20.0);
             ui.text_mid(mx + (mw - cap_w) * 0.5, 604.0, cap, 9.8, 400, white(0x8C), mw - 20.0);
 
-            // 4. Expanded Power Submenu (`U ▸`, rata bawah y=main_h, flush right w/ Dock)
-            if self.model.sub_open {
-                let sw = self.model.metrics.sub_w;
-                let mut py = sy + 10.0;
-                for (pidx, &pitem) in self.model.power_items.iter().enumerate() {
-                    if pitem == WinXPowerItem::Restart {
-                        ui.fill(sx + 14.0, py + 2.0, sw - 28.0, 1.0, 0.0, white(0x24));
-                        py += 10.0;
-                    }
-                    let pid = ID_SUB_BASE + pidx as u32;
-                    let phov = ui.hit(pid, sx + 8.0, py, sw - 16.0, 27.0);
-                    let pkb = self.model.sub_sel == Some(pidx);
-                    let pactive = phov || pkb;
-                    if pactive {
-                        let fill = if pitem.is_danger() {
-                            (0xD9, 0x2B, 0x22, 0xE6)
-                        } else {
-                            (0x0A, 0x84, 0xFF, 0xFF)
-                        };
-                        ui.fill(sx + 8.0, py, sw - 16.0, 27.0, 8.0, fill);
-                    }
-                    Self::draw_power_icon(ui, pitem, sx + 10.0, py, pactive);
-                    let pkx = sx + sw - 34.0;
-                    Self::draw_keycap(ui, pkx, py + 4.5, pitem.mnemonic(), pactive, pitem.is_danger());
-
-                    if pitem == WinXPowerItem::Lock {
-                        let lw = ui.text_w("Win+L", 10.5, 400);
-                        ui.text_mid(pkx - 8.0 - lw, py + 13.5, "Win+L", 10.5, 400, if pactive { white(0xE6) } else { white(0x8C) }, 0.0);
-                    }
-
-                    let pcol = if pactive {
-                        white(0xFF)
-                    } else if pitem.is_danger() {
-                        (0xFF, 0x69, 0x61, 0xFF)
-                    } else {
-                        (0xF5, 0xF5, 0xF7, 0xFF)
-                    };
-                    let pweight = if pactive || pitem.is_danger() { 600 } else { 500 };
-                    ui.text_mid(sx + 40.0, py + 13.5, t(pitem.label()), 12.5, pweight, pcol, sw - 84.0);
-                    py += 30.0;
+            // 4. Fixed Right-Hand Power Panel (always visible, rata bawah y=main_h, flush right w/ Dock)
+            let sw = self.model.metrics.sub_w;
+            let mut py = sy + 10.0;
+            for (pidx, &pitem) in self.model.power_items.iter().enumerate() {
+                if pitem == WinXPowerItem::Restart {
+                    ui.fill(sx + 14.0, py + 2.0, sw - 28.0, 1.0, 0.0, white(0x24));
+                    py += 10.0;
                 }
+                let pid = ID_SUB_BASE + pidx as u32;
+                let phov = ui.hit(pid, sx + 8.0, py, sw - 16.0, 27.0);
+                let pkb = self.model.sub_sel == Some(pidx);
+                let pactive = phov || pkb;
+                if pactive {
+                    let fill = if pitem.is_danger() {
+                        (0xD9, 0x2B, 0x22, 0xE6)
+                    } else {
+                        (0x0A, 0x84, 0xFF, 0xFF)
+                    };
+                    ui.fill(sx + 8.0, py, sw - 16.0, 27.0, 8.0, fill);
+                }
+                Self::draw_power_icon(ui, pitem, sx + 10.0, py, pactive);
+                let pkx = sx + sw - 34.0;
+                Self::draw_keycap(ui, pkx, py + 4.5, pitem.mnemonic(), pactive, pitem.is_danger());
+
+                if pitem == WinXPowerItem::Lock {
+                    let lw = ui.text_w("Win+L", 10.5, 400);
+                    ui.text_mid(pkx - 8.0 - lw, py + 13.5, "Win+L", 10.5, 400, if pactive { white(0xE6) } else { white(0x8C) }, 0.0);
+                }
+
+                let pcol = if pactive {
+                    white(0xFF)
+                } else if pitem.is_danger() {
+                    (0xFF, 0x69, 0x61, 0xFF)
+                } else {
+                    (0xF5, 0xF5, 0xF7, 0xFF)
+                };
+                let pweight = if pactive || pitem.is_danger() { 600 } else { 500 };
+                ui.text_mid(sx + 40.0, py + 13.5, t(pitem.label()), 12.5, pweight, pcol, sw - 84.0);
+                py += 30.0;
             }
 
             self.model.metrics.main_h
@@ -1013,11 +985,7 @@ mod win32_ui {
                 if let Some(idx) = id.checked_sub(ID_MAIN_BASE).map(|v| v as usize).filter(|&i| i < WinXItem::ALL.len()) {
                     self.model.main_sel = Some(idx);
                     self.model.sub_sel = None;
-                    if WinXItem::ALL[idx] == WinXItem::PowerSubmenu {
-                        self.model.sub_open = true;
-                    }
                 } else if let Some(pidx) = id.checked_sub(ID_SUB_BASE).map(|v| v as usize).filter(|&i| i < self.model.power_items.len()) {
-                    self.model.sub_open = true;
                     self.model.sub_sel = Some(pidx);
                 }
             }
@@ -1031,13 +999,7 @@ mod win32_ui {
                 return Cmd::Settings;
             }
             if let Some(idx) = id.checked_sub(ID_MAIN_BASE).map(|v| v as usize).filter(|&i| i < WinXItem::ALL.len()) {
-                let item = WinXItem::ALL[idx];
-                if item == WinXItem::PowerSubmenu {
-                    self.model.sub_open = !self.model.sub_open;
-                    self.model.sub_sel = self.model.sub_open.then_some(0);
-                    return Cmd::None;
-                }
-                return self.dispatch_main(item);
+                return self.dispatch_main(WinXItem::ALL[idx]);
             }
             if let Some(pidx) = id.checked_sub(ID_SUB_BASE).map(|v| v as usize).filter(|&i| i < self.model.power_items.len()) {
                 return self.dispatch_power(self.model.power_items[pidx]);
@@ -1074,7 +1036,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn winx_layout_aligns_1_to_1_with_dock_and_centers_when_closed() {
+    fn winx_fixed_two_panel_layout_aligns_1_to_1_with_dock() {
         let m = WinXLayoutMetrics::compute(568.0, true);
         assert_eq!(m.total_w, 568.0);
         assert_eq!(m.main_w, 326.0);
@@ -1082,49 +1044,47 @@ mod tests {
         assert_eq!(m.main_h, 622.0);
         assert_eq!(m.sub_h, 206.0);
 
-        // Closed: single centered card over Dock (center = 284.0 == 568 / 2).
-        let (mx_closed, _, _) = m.card_positions(false);
-        assert_eq!(mx_closed, 121.0);
-        assert_eq!(mx_closed + m.main_w * 0.5, 284.0);
-        assert_eq!(m.cards(false).len(), 1);
+        // Fixed 2-card layout: main left == 0.0 (Dock left), sub right == 568.0 (Dock right), sub bottom == 622.0 (rata bawah).
+        let (mx, sx, sy) = m.card_positions();
+        assert_eq!(mx, 0.0);
+        assert_eq!(sx, 334.0);
+        assert_eq!(sx + m.sub_w, 568.0);
+        assert_eq!(sy + m.sub_h, m.main_h);
+        assert_eq!(m.cards().len(), 2);
 
-        // Open: main left == 0.0 (Dock left), sub right == 568.0 (Dock right), sub bottom == 622.0 (rata bawah).
-        let (mx_open, sx_open, sy_open) = m.card_positions(true);
-        assert_eq!(mx_open, 0.0);
-        assert_eq!(sx_open, 334.0);
-        assert_eq!(sx_open + m.sub_w, 568.0);
-        assert_eq!(sy_open + m.sub_h, m.main_h);
-        assert_eq!(m.cards(true).len(), 2);
-
-        // Outside-cards click check (transparent 8 DIP gap & empty region above submenu).
-        assert!(!m.contains_point(true, 330.0, 700.0));
-        assert!(!m.contains_point(true, 450.0, 200.0));
-        assert!(m.contains_point(true, 100.0, 200.0));
-        assert!(m.contains_point(true, 450.0, 500.0));
+        // Outside-cards click check (transparent 8 DIP gap & empty region above fixed right power card).
+        assert!(!m.contains_point(330.0, 700.0));
+        assert!(!m.contains_point(450.0, 200.0));
+        assert!(m.contains_point(100.0, 200.0));
+        assert!(m.contains_point(450.0, 500.0));
     }
 
     #[test]
-    fn winx_mnemonics_preserve_windows_muscle_memory_and_escape_fsm() {
+    fn winx_control_panel_replaces_shutdown_row_and_fixed_power_mnemonics_work() {
+        assert_eq!(WinXItem::ALL[15], WinXItem::ControlPanel);
+        assert_eq!(WinXItem::ControlPanel.label(), "Control Panel");
+        assert_eq!(WinXItem::ControlPanel.mnemonic(), 'P');
+
         let mut model = WinXModel::new(568.0, true);
         assert_eq!(model.handle_char('e'), WinXOutcome::ActivateMain(WinXItem::FileExplorer));
         assert_eq!(model.handle_char('t'), WinXOutcome::ActivateMain(WinXItem::TaskManager));
         assert_eq!(model.handle_char('k'), WinXOutcome::ActivateMain(WinXItem::DiskManagement));
         assert_eq!(model.handle_char('s'), WinXOutcome::ActivateMain(WinXItem::SearchSpotlight));
+        assert_eq!(model.handle_char('p'), WinXOutcome::ActivateMain(WinXItem::ControlPanel));
+        assert_eq!(model.handle_char('c'), WinXOutcome::ActivateMain(WinXItem::ControlPanel));
         assert_eq!(model.handle_char('d'), WinXOutcome::ActivateMain(WinXItem::DesktopToggle));
+        assert_eq!(model.handle_char('l'), WinXOutcome::ActivatePower(WinXPowerItem::Lock));
+        assert_eq!(model.handle_char('h'), WinXOutcome::ActivatePower(WinXPowerItem::Hibernate));
 
-        // Win+X, U opens Power submenu; second U -> Shut down; R -> Restart; S -> Sleep; L -> Lock.
-        assert_eq!(model.handle_char('u'), WinXOutcome::Redraw);
-        assert!(model.sub_open);
+        // Arrow Right / `U` moves focus into the fixed Power panel; Arrow Left moves back; Escape closes immediately.
+        assert_eq!(model.handle_key(WinXModel::VK_RIGHT), WinXOutcome::Redraw);
+        assert_eq!(model.sub_sel, Some(0));
         assert_eq!(model.handle_char('u'), WinXOutcome::ActivatePower(WinXPowerItem::ShutDown));
         assert_eq!(model.handle_char('r'), WinXOutcome::ActivatePower(WinXPowerItem::Restart));
         assert_eq!(model.handle_char('s'), WinXOutcome::ActivatePower(WinXPowerItem::Sleep));
-        assert_eq!(model.handle_char('l'), WinXOutcome::ActivatePower(WinXPowerItem::Lock));
         assert_eq!(model.handle_char('i'), WinXOutcome::ActivatePower(WinXPowerItem::SignOut));
-        assert_eq!(model.handle_char('h'), WinXOutcome::ActivatePower(WinXPowerItem::Hibernate));
-
-        // First Escape closes Power submenu; second Escape closes Win+X menu.
-        assert_eq!(model.handle_escape(), WinXOutcome::Redraw);
-        assert!(!model.sub_open);
+        assert_eq!(model.handle_key(WinXModel::VK_LEFT), WinXOutcome::Redraw);
+        assert_eq!(model.sub_sel, None);
         assert_eq!(model.handle_escape(), WinXOutcome::Close);
     }
 }
