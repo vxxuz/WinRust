@@ -1079,13 +1079,27 @@ mod tests {
 
     #[test]
     fn recents_grouped_sections_and_search_escape() {
-        let mut a = apps(&["Discord", "Notepad", "Spotify", "Steam", "WinRust Settings", "Zed"], &["Spotify", "Notepad", "Gone App"]);
-        assert_eq!(a.layout.sections[0].kind, SectionKind::Recent);
+        let mut a = apps(
+            &["Arke", "Discord", "Notepad", "Spotify", "Steam", "WinRust Settings", "Zed"],
+            &["Spotify", "Notepad", "Gone App"],
+        );
+        let kinds: Vec<SectionKind> = a.layout.sections.iter().map(|s| s.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                SectionKind::Recent,
+                SectionKind::Letter('A'),
+                SectionKind::Letter('D'),
+                SectionKind::Letter('S'),
+                SectionKind::Letter('W'),
+                SectionKind::Letter('Z'),
+            ]
+        );
         assert_eq!(a.layout.sections[0].items.len(), 1);
         assert_eq!(a.apps[a.layout.sections[0].items[0]].name, "Spotify");
-        assert_eq!(a.layout.sections.last().unwrap().kind, SectionKind::Category(Category::WinRust));
+        assert_eq!(a.apps[a.layout.sections[1].items[0]].name, "Arke");
         assert_eq!(a.layout.sections.len(), 6);
-        assert_eq!(a.layout.total_cells, 6);
+        assert_eq!(a.layout.total_cells, 7);
         a.set_query("st".into());
         assert_eq!(a.layout.sections.len(), 1);
         assert_eq!(a.layout.sections[0].kind, SectionKind::SearchResults);

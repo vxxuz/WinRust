@@ -110,16 +110,125 @@ impl Category {
     }
 }
 
+/// Exact localized/English titles of built-in Windows apps when Tier 1 (AppID/exe) and Tier 2 (Start Menu folder)
+/// are absent, preventing third-party apps like `NVIDIA Control Panel`, `Notepad3`, or `Clockify` from being hidden.
+fn is_exact_windows_builtin_title(name_lc: &str) -> bool {
+    matches!(
+        name_lc,
+        "settings"
+            | "pengaturan"
+            | "设置"
+            | "control panel"
+            | "panel kontrol"
+            | "控制面板"
+            | "task manager"
+            | "pengelola tugas"
+            | "任务管理器"
+            | "file explorer"
+            | "penjelajah file"
+            | "文件资源管理器"
+            | "windows security"
+            | "keamanan windows"
+            | "安全中心"
+            | "microsoft store"
+            | "微软商店"
+            | "remote desktop"
+            | "remote desktop connection"
+            | "远程桌面连接"
+            | "quick assist"
+            | "bantuan cepat"
+            | "windows backup"
+            | "feedback hub"
+            | "get help"
+            | "get started"
+            | "windows tips"
+            | "windows tools"
+            | "administrative tools"
+            | "windows administrative tools"
+            | "registry editor"
+            | "regedit"
+            | "editor registri"
+            | "注册表编辑器"
+            | "device manager"
+            | "pengelola perangkat"
+            | "设备管理器"
+            | "disk management"
+            | "磁盘管理"
+            | "disk cleanup"
+            | "pembersihan disk"
+            | "event viewer"
+            | "penampil peristiwa"
+            | "事件查看器"
+            | "services"
+            | "resource monitor"
+            | "performance monitor"
+            | "computer management"
+            | "system information"
+            | "系统信息"
+            | "system configuration"
+            | "task scheduler"
+            | "penjadwal tugas"
+            | "任务计划程序"
+            | "defragment and optimize drives"
+            | "odbc data sources (64-bit)"
+            | "odbc data sources (32-bit)"
+            | "hyper-v manager"
+            | "hyper-v quick create"
+            | "windows sandbox"
+            | "recovery drive"
+            | "local security policy"
+            | "notepad"
+            | "记事本"
+            | "calculator"
+            | "kalkulator"
+            | "计算器"
+            | "snipping tool"
+            | "alat pemotong"
+            | "截图工具"
+            | "sticky notes"
+            | "便笺"
+            | "character map"
+            | "peta karakter"
+            | "字符映射表"
+            | "wordpad"
+            | "steps recorder"
+            | "sound recorder"
+            | "voice recorder"
+            | "perekam suara"
+            | "录音机"
+            | "windows fax and scan"
+            | "fax and scan"
+            | "xps viewer"
+            | "clock"
+            | "alarms & clock"
+            | "jam"
+            | "时钟"
+            | "magnifier"
+            | "kaca pembesar"
+            | "放大镜"
+            | "narrator"
+            | "narator"
+            | "讲述人"
+            | "on-screen keyboard"
+            | "keyboard di layar"
+            | "屏幕键盘"
+            | "windows speech recognition"
+            | "speech recognition"
+            | "voice access"
+            | "akses suara"
+            | "语音访问"
+            | "live captions"
+    )
+}
+
 /// Returns `true` when `meta` (classified as `cat`) should be hidden from the grouped `Apps` browse view:
-/// - All built-in `Windows System`, `Windows Tools`, and `Windows Accessories` apps.
+/// - Built-in `Windows System`, `Windows Tools`, `Windows Accessories`, and `Accessibility` apps
+///   (while preserving third-party apps like `NVIDIA Control Panel`, `Notepad3`, or `Clockify`).
 /// - Built-in Windows `Entertainment` apps (`Media Player`, `Windows Media Player Legacy`, `Movies & TV`, `Groove Music`),
 ///   while keeping third-party media apps (`Spotify`, `VLC`, `Netflix`, etc.) visible.
 /// - Built-in Windows / `Win + X` `Developer Tools` (`Windows Terminal`, `PowerShell`, `Command Prompt`, `Dev Home`),
 ///   since Terminal & Admin Terminal are already directly accessible via `Win + X`.
 pub fn is_hidden_app_in_menu(meta: &AppMeta, cat: Category) -> bool {
-    if cat.is_hidden_in_apps_menu() {
-        return true;
-    }
     let spec_lc = meta.spec.trim().replace('/', "\\").to_lowercase();
     let id = spec_lc.strip_prefix("shell:appsfolder\\").unwrap_or(&spec_lc);
     let name_lc = meta.name.trim().to_lowercase();
@@ -129,6 +238,18 @@ pub fn is_hidden_app_in_menu(meta: &AppMeta, cat: Category) -> bool {
         .unwrap_or("")
         .trim()
         .to_lowercase();
+
+    if cat.is_hidden_in_apps_menu() {
+        let (_, tier) = classify_with_tier(&meta.name, &meta.spec, meta.start_menu_folder.as_deref());
+        if tier <= 2
+            || id.contains("\\windows\\")
+            || id.contains("\\windows nt\\")
+            || any_prefix(id, &["microsoft.windows", "windows."])
+        {
+            return true;
+        }
+        return is_exact_windows_builtin_title(&name_lc);
+    }
 
     match cat {
         Category::Entertainment => {
@@ -208,10 +329,67 @@ pub fn is_hidden_app_in_menu(meta: &AppMeta, cat: Category) -> bool {
     }
 }
 
+pub const LETTER_GROUP_COUNT: usize = 27;
+
+pub const LETTER_HEADERS: [&str; LETTER_GROUP_COUNT] = [
+    "#", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+    "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
+];
+
+fn fold_latin_initial(ch: char) -> Option<usize> {
+    if ch.is_ascii_alphabetic() {
+        return Some((ch.to_ascii_uppercase() as u8 - b'A') as usize);
+    }
+    let mapped = match ch {
+        'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' | 'Ā' | 'Ă' | 'Ą'
+        | 'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => b'A',
+        'Ç' | 'Ć' | 'Ĉ' | 'Ċ' | 'Č' | 'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => b'C',
+        'Ď' | 'Đ' | 'ď' | 'đ' => b'D',
+        'È' | 'É' | 'Ê' | 'Ë' | 'Ē' | 'Ĕ' | 'Ė' | 'Ę' | 'Ě'
+        | 'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => b'E',
+        'Ĝ' | 'Ğ' | 'Ġ' | 'Ģ' | 'ĝ' | 'ğ' | 'ġ' | 'ģ' => b'G',
+        'Ĥ' | 'Ħ' | 'ĥ' | 'ħ' => b'H',
+        'Ì' | 'Í' | 'Î' | 'Ï' | 'Ĩ' | 'Ī' | 'Ĭ' | 'Į' | 'İ'
+        | 'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => b'I',
+        'Ĵ' | 'ĵ' => b'J',
+        'Ķ' | 'ķ' => b'K',
+        'Ĺ' | 'Ļ' | 'Ľ' | 'Ŀ' | 'Ł' | 'ĺ' | 'ļ' | 'ľ' | 'ŀ' | 'ł' => b'L',
+        'Ñ' | 'Ń' | 'Ņ' | 'Ň' | 'ñ' | 'ń' | 'ņ' | 'ň' => b'N',
+        'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ø' | 'Ō' | 'Ŏ' | 'Ő'
+        | 'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => b'O',
+        'Ŕ' | 'Ŗ' | 'Ř' | 'ŕ' | 'ŗ' | 'ř' => b'R',
+        'Ś' | 'Ŝ' | 'Ş' | 'Š' | 'ś' | 'ŝ' | 'ş' | 'š' | 'ß' => b'S',
+        'Ţ' | 'Ť' | 'Ŧ' | 'ţ' | 'ť' | 'ŧ' => b'T',
+        'Ù' | 'Ú' | 'Û' | 'Ü' | 'Ũ' | 'Ū' | 'Ŭ' | 'Ů' | 'Ű' | 'Ų'
+        | 'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => b'U',
+        'Ŵ' | 'ŵ' => b'W',
+        'Ý' | 'Ÿ' | 'Ŷ' | 'ý' | 'ÿ' | 'ŷ' => b'Y',
+        'Ź' | 'Ż' | 'Ž' | 'ź' | 'ż' | 'ž' => b'Z',
+        _ => return None,
+    };
+    Some((mapped - b'A') as usize)
+}
+
+/// Maps an app display name to its alphabetical group `(bucket_index, letter_char, header_str)`.
+/// `0` -> `('#', "#")` for leading digits/symbols/non-Latin scripts; `1..=26` -> `('A'..='Z', "A"..="Z")`.
+pub fn letter_group(display_name: &str) -> (usize, char, &'static str) {
+    let first = display_name
+        .trim_start_matches(|c: char| c.is_whitespace())
+        .chars()
+        .next();
+    if let Some(idx) = first.and_then(fold_latin_initial) {
+        let bucket = idx + 1;
+        let ch = (b'A' + idx as u8) as char;
+        (bucket, ch, LETTER_HEADERS[bucket])
+    } else {
+        (0, '#', LETTER_HEADERS[0])
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SectionKind {
     Recent,
-    Category(Category),
+    Letter(char),
     SearchResults,
 }
 
@@ -852,23 +1030,30 @@ fn build_grouped_sections(
     if !recent.is_empty() {
         raw.push((SectionKind::Recent, "Recent", recent));
     }
-    let mut buckets: [Vec<usize>; Category::ALL.len()] = std::array::from_fn(|_| Vec::new());
+    let mut buckets: [Vec<usize>; LETTER_GROUP_COUNT] = std::array::from_fn(|_| Vec::new());
     for (i, meta) in apps.iter().enumerate() {
         let cat = classify(meta);
         if !is_hidden_app_in_menu(meta, cat) {
-            buckets[cat.as_usize()].push(i);
+            let label = if meta.display_name.trim().is_empty() {
+                meta.name.as_str()
+            } else {
+                meta.display_name.as_str()
+            };
+            let (bucket_idx, _, _) = letter_group(label);
+            buckets[bucket_idx].push(i);
         }
     }
-    for cat in Category::ALL {
-        if cat.is_hidden_in_apps_menu() {
-            continue;
-        }
-        let mut items = std::mem::take(&mut buckets[cat.as_usize()]);
+    for (bucket_idx, mut items) in buckets.into_iter().enumerate() {
         if items.is_empty() {
             continue;
         }
         sort_indices_az(apps, &mut items);
-        raw.push((SectionKind::Category(cat), cat.i18n_key(), items));
+        let ch = if bucket_idx == 0 {
+            '#'
+        } else {
+            (b'A' + (bucket_idx - 1) as u8) as char
+        };
+        raw.push((SectionKind::Letter(ch), LETTER_HEADERS[bucket_idx], items));
     }
     raw
 }
@@ -1171,32 +1356,32 @@ mod tests {
     fn sample_four_section_apps() -> (Vec<AppMeta>, Vec<String>) {
         let mut apps = Vec::new();
         for n in [
+            "Affinity",
+            "Android Studio",
             "Arc",
-            "Brave",
-            "Chrome",
-            "Edge",
-            "Firefox",
-            "Opera",
-            "Vivaldi",
+            "Arke",
+            "Audacity",
+            "AutoCAD",
+            "Azure Data Studio",
         ] {
             apps.push(meta(
                 n,
-                &format!("shell:AppsFolder\\Microsoft.Edge.{n}"),
+                &format!("shell:AppsFolder\\Acme.GroupA.{n}"),
                 None,
             ));
         }
-        for n in ["Blender", "Camera", "Clipchamp", "Paint"] {
+        for n in ["Bitwarden", "Blender", "Brave", "Bruno"] {
             apps.push(meta(
                 n,
-                &format!("shell:AppsFolder\\Microsoft.Paint_8wekyb3d8bbwe!{n}"),
+                &format!("shell:AppsFolder\\Acme.GroupB.{n}"),
                 None,
             ));
         }
-        for n in ["Android Studio", "Docker", "Git Bash", "Notepad++", "Rustup", "VS Code"] {
+        for n in ["Calibre", "Canva", "CapCut", "Chrome", "Clipchamp", "Cursor"] {
             apps.push(meta(
                 n,
-                &format!("shell:AppsFolder\\Acme.DevTools.{n}"),
-                Some("JetBrains"),
+                &format!("shell:AppsFolder\\Acme.GroupC.{n}"),
+                None,
             ));
         }
         let recents = vec![
@@ -1413,15 +1598,30 @@ mod tests {
         assert_eq!((empty.total_cells, empty.list_h, empty.max_scroll), (0, 0.0, 0.0));
         let miss = build_layout(&apps, &[], "zzzz", &m, |_, _| None);
         assert_eq!(miss.total_cells, 0);
-        // Deterministic A->Z with spec tie-break.
+        // Deterministic A->Z letter sections with spec tie-break inside each letter bucket.
         let grouped = build_layout(&apps, &[], "   ", &m, |_, _| None);
-        let order: Vec<&str> = grouped.sections[0].items.iter().map(|&i| apps[i].spec.as_str()).collect();
-        assert_eq!(order, vec![
+        let kinds: Vec<(SectionKind, &str)> = grouped
+            .sections
+            .iter()
+            .map(|s| (s.kind, s.header_key))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                (SectionKind::Letter('A'), "A"),
+                (SectionKind::Letter('B'), "B"),
+                (SectionKind::Letter('Z'), "Z"),
+            ]
+        );
+        let a_order: Vec<&str> = grouped.sections[0].items.iter().map(|&i| apps[i].spec.as_str()).collect();
+        assert_eq!(a_order, vec![
             "shell:AppsFolder\\alpha.a",
             "shell:AppsFolder\\alpha.b",
-            "shell:AppsFolder\\beta",
-            "shell:AppsFolder\\zeta",
         ]);
+        let b_order: Vec<&str> = grouped.sections[1].items.iter().map(|&i| apps[i].spec.as_str()).collect();
+        assert_eq!(b_order, vec!["shell:AppsFolder\\beta"]);
+        let z_order: Vec<&str> = grouped.sections[2].items.iter().map(|&i| apps[i].spec.as_str()).collect();
+        assert_eq!(z_order, vec!["shell:AppsFolder\\zeta"]);
         // Search mode returns one flat `Search Results` section sorted by (rank, name, spec).
         let search = build_layout(&apps, &[apps[0].spec.clone()], "a", &m, |a, _| {
             if a.display_name.eq_ignore_ascii_case("alpha") {
@@ -1555,11 +1755,18 @@ mod tests {
             Category::WindowsSystem
         );
 
-        // Verify grouped layout hides:
-        // - WindowsSystem / WindowsTools / WindowsAccessories
+        // Verify alphabetical `#` / `A`..`Z` grouping puts `Arke` under `A`, `WinRust *` under `W`,
+        // `7-Zip` under `#`, while still hiding built-in Windows apps:
+        // - WindowsSystem / WindowsTools / WindowsAccessories / Accessibility
         // - Built-in Windows Entertainment (Media Player, Movies & TV, WMP Legacy) while keeping Spotify / VLC
         // - Built-in / Win+X Developer Tools (Windows Terminal, PowerShell, Command Prompt)
-        // and puts WinRust at the very bottom.
+        assert_eq!(letter_group("Arke"), (1, 'A', "A"));
+        assert_eq!(letter_group("  arke "), (1, 'A', "A"));
+        assert_eq!(letter_group("Éditeur"), (5, 'E', "E"));
+        assert_eq!(letter_group("WinRust Disk"), (23, 'W', "W"));
+        assert_eq!(letter_group("7-Zip File Manager"), (0, '#', "#"));
+        assert_eq!(letter_group(""), (0, '#', "#"));
+
         let m = default_window_metrics();
         let catalog = vec![
             meta("Settings", r"shell:AppsFolder\windows.immersivecontrolpanel_cw5n1h2txyewy!App", None),
@@ -1578,6 +1785,7 @@ mod tests {
             meta("Arke", r"shell:AppsFolder\Koimsurai.Arke", None),
             meta("WinRust Disk", r"shell:AppsFolder\{6D809377}\winrust-disk\wiztree.exe", None),
             meta("Magnifier", r"shell:AppsFolder\{1AC14E77}\Magnify.exe", Some("Accessibility")),
+            meta("7-Zip File Manager", r"shell:AppsFolder\7zfm.exe", Some("7-Zip")),
         ];
         let rec = vec![
             catalog[0].spec.clone(),  // hidden Windows Settings
@@ -1587,22 +1795,42 @@ mod tests {
             catalog[3].spec.clone(),  // visible Brave
         ];
         let layout = build_layout(&catalog, &rec, "", &m, |_, _| None);
-        let kinds: Vec<SectionKind> = layout.sections.iter().map(|s| s.kind).collect();
-        // DeveloperTools has 0 non-built-in items so the whole Developer Tools section disappears!
-        // Entertainment keeps ONLY Spotify (7) & VLC media player (8)!
-        // WinRust is at the very bottom with Arke (13) & WinRust Disk (14)!
+        let kinds: Vec<(SectionKind, &str)> = layout
+            .sections
+            .iter()
+            .map(|s| (s.kind, s.header_key))
+            .collect();
         assert_eq!(
             kinds,
             vec![
-                SectionKind::Recent,
-                SectionKind::Category(Category::InternetBrowsers),
-                SectionKind::Category(Category::Entertainment),
-                SectionKind::Category(Category::Other),
-                SectionKind::Category(Category::WinRust),
+                (SectionKind::Recent, "Recent"),
+                (SectionKind::Letter('#'), "#"),
+                (SectionKind::Letter('A'), "A"),
+                (SectionKind::Letter('B'), "B"),
+                (SectionKind::Letter('S'), "S"),
+                (SectionKind::Letter('V'), "V"),
+                (SectionKind::Letter('W'), "W"),
             ]
         );
         assert_eq!(layout.sections[0].items, vec![3]);
-        assert_eq!(layout.sections[2].items, vec![7, 8]);
-        assert_eq!(layout.sections.last().unwrap().items, vec![13, 14]);
+        assert_eq!(layout.sections[1].items, vec![16]);
+        assert_eq!(layout.sections[2].items, vec![12, 13]); // Activity Tracker, Arke in 'A'
+        assert_eq!(layout.sections[3].items, vec![3]);      // Brave in 'B'
+        assert_eq!(layout.sections[4].items, vec![7]);      // Spotify in 'S'
+        assert_eq!(layout.sections[5].items, vec![8]);      // VLC media player in 'V'
+        assert_eq!(layout.sections[6].items, vec![14]);     // WinRust Disk in 'W'
+
+        // Future third-party apps that happen to share substrings with Windows accessories/system keywords
+        // (`Clockify`, `Notepad3`, `NVIDIA Control Panel`, `SpeedCrunch Calculator`) remain visible in their letter groups!
+        let future_third_party = vec![
+            meta("Clockify", r"shell:AppsFolder\Clockify.Desktop", None),
+            meta("Notepad3", r"shell:AppsFolder\Rizonesoft.Notepad3", None),
+            meta("NVIDIA Control Panel", r"shell:AppsFolder\NVIDIACorp.NVIDIAControlPanel_56jybvy8sckqj!App", None),
+            meta("SpeedCrunch Calculator", r"shell:AppsFolder\SpeedCrunch", None),
+        ];
+        let future_layout = build_layout(&future_third_party, &[], "", &m, |_, _| None);
+        let future_headers: Vec<&str> = future_layout.sections.iter().map(|s| s.header_key).collect();
+        assert_eq!(future_headers, vec!["C", "N", "S"]);
+        assert_eq!(future_layout.total_cells, 4);
     }
 }
