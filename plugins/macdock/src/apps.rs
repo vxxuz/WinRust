@@ -1132,7 +1132,10 @@ mod tests {
         assert!(matches!(a.right_click(ID_APP), Cmd::None));
         assert!(matches!(a.click(ID_POPUP_PIN, 0.0), Cmd::Pin(_)));
         assert!(a.popup.is_none());
-        // Right-click macdock:settings returns Cmd::Settings directly.
+        // `macdock:settings` is hidden in grouped browse view, and right-clicking it in search results returns `Cmd::Settings` directly.
+        assert!(!(0..a.layout.total_cells)
+            .any(|c| app_index_of(&a.layout, c).is_some_and(|i| a.apps[i].spec == "macdock:settings")));
+        a.set_query("macdock".into());
         let settings_cell = (0..a.layout.total_cells)
             .find(|&c| app_index_of(&a.layout, c).is_some_and(|i| a.apps[i].spec == "macdock:settings"))
             .unwrap();
