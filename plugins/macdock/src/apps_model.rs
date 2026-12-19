@@ -98,7 +98,10 @@ impl Category {
     pub const fn is_hidden_in_apps_menu(self) -> bool {
         matches!(
             self,
-            Category::WindowsSystem | Category::WindowsTools | Category::WindowsAccessories
+            Category::WindowsSystem
+                | Category::WindowsTools
+                | Category::WindowsAccessories
+                | Category::Accessibility
         )
     }
 
@@ -1213,6 +1216,7 @@ mod tests {
         assert!(Category::WindowsSystem.is_hidden_in_apps_menu());
         assert!(Category::WindowsTools.is_hidden_in_apps_menu());
         assert!(Category::WindowsAccessories.is_hidden_in_apps_menu());
+        assert!(Category::Accessibility.is_hidden_in_apps_menu());
         assert!(!Category::WinRust.is_hidden_in_apps_menu());
         let mut seen = HashSet::new();
         for (idx, cat) in Category::ALL.iter().enumerate() {
@@ -1573,11 +1577,13 @@ mod tests {
             meta("Activity Tracker", r"shell:AppsFolder\com.acme.tracker", None),
             meta("Arke", r"shell:AppsFolder\Koimsurai.Arke", None),
             meta("WinRust Disk", r"shell:AppsFolder\{6D809377}\winrust-disk\wiztree.exe", None),
+            meta("Magnifier", r"shell:AppsFolder\{1AC14E77}\Magnify.exe", Some("Accessibility")),
         ];
         let rec = vec![
             catalog[0].spec.clone(),  // hidden Windows Settings
             catalog[4].spec.clone(),  // hidden Windows Media Player
             catalog[9].spec.clone(),  // hidden Windows Terminal
+            catalog[15].spec.clone(), // hidden Accessibility Magnifier
             catalog[3].spec.clone(),  // visible Brave
         ];
         let layout = build_layout(&catalog, &rec, "", &m, |_, _| None);
