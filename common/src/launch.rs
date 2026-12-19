@@ -2,7 +2,7 @@
 //!
 //! `explorer.exe <target>` is how WinRust hands most targets over: it starts paths, shortcuts, shell addresses and protocol
 //! URIs (`ms-settings:`) with the desktop user's normal, unelevated token. A program is the exception — Explorer treats it
-//! as a path to show, and when Explorer is not the shell (WinRust replaces it: see `rust-explorer`) the command only opens
+//! as a path to show, and when Explorer is not the shell (WinRust replaces it: see `Arke + rs-desktop`) the command only opens
 //! a folder window and Windows never starts the program. That is why "Terminal" in the Win+X menu opened the file manager,
 //! and why the installer's own "start it now" steps started nothing at all.
 //!
@@ -70,18 +70,113 @@ pub fn program(target: &str) -> bool {
 }
 
 /// Starts an executable with arguments using the desktop user's normal token.
-pub(crate) fn executable_args(exe: &Path, args: &[&str]) -> bool {
+pub fn executable_args(exe: &Path, args: &[&str]) -> bool {
+    executable_with_env(exe, args, &[])
+}
+
+/// Starts an executable with arguments and extra environment variables (e.g., `ARKE_NO_MICA=1`)
+/// using the desktop user's normal (unelevated) session token when called from an elevated process (`M6`).
+/// When launching `arke*.exe`, a lightweight background watcher records any abnormal early exit (`< 8 s`,
+/// non-zero exit code such as GPUI/Direct3D 11 failure on `VBoxSVGA`) to `%LOCALAPPDATA%\WinRust\logs\winrust-error.log`
+/// and `%LOCALAPPDATA%\Arke\arke.log` (`CEO-DIR-2026-12-18-ERROR-LOG`, `M-D7`).
+pub fn executable_with_env(exe: &Path, args: &[&str], extra_env: &[(&str, &str)]) -> bool {
     use std::{os::windows::process::CommandExt, process::Stdio};
+    let is_arke = exe
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().starts_with("arke"));
     if elevated() {
         let mut cmdline = quoted_arg(&exe.to_string_lossy());
         for arg in args {
             cmdline.push(' ');
             cmdline.push_str(&quoted_arg(arg));
         }
-        return as_session_user(&cmdline)
-            || Command::new("runas").args(["/trustlevel:0x20000", &cmdline]).creation_flags(NO_WINDOW).spawn().is_ok();
+        if as_session_user_env(&cmdline, extra_env) {
+            return true;
+        }
+        if extra_env.is_empty()
+            && Command::new("runas").args(["/trustlevel:0x20000", &cmdline]).creation_flags(NO_WINDOW).spawn().is_ok()
+        {
+            return true;
+        }
     }
-    Command::new(exe).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok()
+    let mut cmd = Command::new(exe);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(if is_arke { Stdio::piped() } else { Stdio::null() });
+    if is_arke {
+        cmd.creation_flags(NO_WINDOW);
+    }
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+    match cmd.spawn() {
+        Ok(mut child) => {
+            if is_arke {
+                let no_mica = extra_env.iter().any(|(k, v)| k.eq_ignore_ascii_case("ARKE_NO_MICA") && *v == "1")
+                    || std::env::var("ARKE_NO_MICA").ok().as_deref() == Some("1");
+                let exe_disp = exe.display().to_string();
+                let _ = std::thread::Builder::new().name("arke-gpu-watch".into()).spawn(move || {
+                    watch_arke_early_exit(&mut child, &exe_disp, no_mica);
+                });
+            }
+            true
+        }
+        Err(e) => {
+            if is_arke {
+                crate::error_log::log_error("arke-launch", &format!("spawn failed exe={} err={e}", exe.display()));
+            }
+            false
+        }
+    }
+}
+
+fn watch_arke_early_exit(child: &mut std::process::Child, exe_disp: &str, no_mica: bool) {
+    use std::{fs::OpenOptions, io::{Read, Write}, path::PathBuf, time::{Duration, SystemTime, UNIX_EPOCH}};
+    let stderr_pipe = child.stderr.take();
+    let stderr_reader = stderr_pipe.map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 2048];
+            let n = pipe.read(&mut buf).unwrap_or(0);
+            String::from_utf8_lossy(&buf[..n]).trim().to_string()
+        })
+    });
+    for _ in 0..80 {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if status.success() {
+                    return;
+                }
+                let code = status.code().unwrap_or(-1);
+                let ucode = code as u32;
+                let detail = stderr_reader
+                    .and_then(|h| h.join().ok())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "no stderr emitted before GUI subsystem exit (D3D11/DirectComposition/GPUI adapter failure likely)".into());
+                let msg = format!(
+                    "early exit code={code} (0x{ucode:08X}) no_mica={no_mica} exe={exe_disp} detail={detail} hint=M-D7 retry ARKE_NO_MICA=1 or dxcpl.exe Force WARP / --accelerate3d off"
+                );
+                crate::error_log::log_error("arke-gpu", &msg);
+                let arke_log = std::env::var_os("LOCALAPPDATA")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(std::env::temp_dir)
+                    .join("Arke")
+                    .join("arke.log");
+                if let Some(parent) = arke_log.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let ts = crate::error_log::format_iso8601_utc(
+                    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+                );
+                if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&arke_log) {
+                    let _ = writeln!(f, "[{ts}] [ERROR] [arke-gpu] {}", crate::error_log::sanitize_message(&msg));
+                }
+                return;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(_) => return,
+        }
+    }
 }
 
 /// Windows doubles backslashes before a literal quote or the closing quote of an argument.
@@ -112,6 +207,29 @@ fn elevated() -> bool {
 /// when it is missing): the token a program started from the desktop gets. Needs an elevated caller (CreateProcessWithTokenW
 /// wants SeImpersonatePrivilege). False when nothing was started.
 fn as_session_user(cmdline: &str) -> bool {
+    as_session_user_env(cmdline, &[])
+}
+
+fn build_unicode_env_block(extra_env: &[(&str, &str)]) -> Vec<u16> {
+    let mut vars: std::collections::BTreeMap<String, (String, String)> = std::collections::BTreeMap::new();
+    for (k, v) in std::env::vars() {
+        vars.insert(k.to_ascii_uppercase(), (k, v));
+    }
+    for (k, v) in extra_env {
+        vars.insert(k.to_ascii_uppercase(), ((*k).to_string(), (*v).to_string()));
+    }
+    let mut block = Vec::new();
+    for (_, (k, v)) in vars {
+        block.extend(k.encode_utf16());
+        block.push(b'=' as u16);
+        block.extend(v.encode_utf16());
+        block.push(0);
+    }
+    block.push(0);
+    block
+}
+
+fn as_session_user_env(cmdline: &str, extra_env: &[(&str, &str)]) -> bool {
     use windows_sys::Win32::{
         Foundation::{CloseHandle, HANDLE},
         Security::{DuplicateTokenEx, SecurityImpersonation, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY, TokenPrimary},
@@ -174,7 +292,9 @@ fn as_session_user(cmdline: &str) -> bool {
             si.cb = size_of::<STARTUPINFOW>() as u32;
             let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
             let mut cmd = wide(cmdline);
-            let ok = CreateProcessWithTokenW(prim, 0, std::ptr::null(), cmd.as_mut_ptr(), CREATE_UNICODE_ENVIRONMENT, std::ptr::null(), dir.as_ptr(), &si, &mut pi) != 0;
+            let env_block = (!extra_env.is_empty()).then(|| build_unicode_env_block(extra_env));
+            let env_ptr = env_block.as_ref().map_or(std::ptr::null(), |b| b.as_ptr().cast());
+            let ok = CreateProcessWithTokenW(prim, 0, std::ptr::null(), cmd.as_mut_ptr(), CREATE_UNICODE_ENVIRONMENT, env_ptr, dir.as_ptr(), &si, &mut pi) != 0;
             CloseHandle(prim);
             if ok {
                 CloseHandle(pi.hProcess);

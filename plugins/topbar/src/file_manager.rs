@@ -1,11 +1,12 @@
-//! The old File Explorer shortcut and the default Rust shortcut are aliases only while
-//! Rust Explorer handles folders. Native shell windows keep their own taskbar behavior.
+//! The old File Explorer shortcut and the default Arke shortcut are aliases only while
+//! Arke + rs-desktop handle folders. Native shell windows keep their own taskbar behavior.
 use super::*;
 use i18n::files::{Target, windows_explorer};
 
-pub(super) const NAME: &str = "Rust Explorer";
+pub(super) const NAME: &str = "Arke";
 pub(super) const UNPINNED: &str = "winrust:file-manager|";
 const EXPLORER_AUMID: &str = "microsoft.windows.explorer";
+const ARKE_AUMID: &str = "koimsurai.arke";
 
 thread_local! {
     pub(super) static INSTALLED: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
@@ -21,14 +22,20 @@ fn default_rust_link(exe: &str, installed: &std::path::Path) -> bool {
     if key(&installed.to_string_lossy()) == exe {
         return true;
     }
-    [("LOCALAPPDATA", r"plugin-launcher\bin\rust-explorer.exe"), ("ProgramFiles", r"topbar\rust-explorer.exe")]
+    [("ProgramFiles", r"WinRust-Arke\arke.exe"), ("LOCALAPPDATA", r"Programs\Arke\arke.exe")]
         .iter().any(|(base, path)| std::env::var_os(base).is_some_and(|base| key(&PathBuf::from(base).join(path).to_string_lossy()) == exe))
 }
 
 /// The pin's icon can point at Explorer even for an unrelated namespace target. Read the actual
 /// target for explicit executable links; the stock namespace shortcut has a known AUMID.
+fn is_arke_aumid(id: &str) -> bool {
+    id.eq_ignore_ascii_case(ARKE_AUMID)
+        || id.get(..ARKE_AUMID.len() + 1).is_some_and(|p| p.eq_ignore_ascii_case("koimsurai.arke."))
+}
+
 pub(super) unsafe fn is_alias(link: Option<&[u16]>, exe: &str, args: &str, id: &str, installed: &std::path::Path) -> bool {
     args.trim().is_empty() && (default_rust_link(exe, installed)
+        || is_arke_aumid(id)
         || (id.eq_ignore_ascii_case(EXPLORER_AUMID) && (exe.is_empty() || windows_explorer(exe)))
         || (windows_explorer(exe) && link.is_none_or(|lnk| link_path(lnk).is_some_and(|p| windows_explorer(&p)))))
 }
@@ -49,7 +56,10 @@ pub(super) unsafe fn target(path: &str, installed: &std::path::Path) -> Option<T
         if windows_explorer(&direct) || default_rust_link(&direct, installed) {
             return Target::explorer_args(&expand_env(&args));
         }
-        if direct.is_empty() && args.is_empty() && lnk_aumid(&lnk).eq_ignore_ascii_case(EXPLORER_AUMID) {
+        if direct.is_empty() && args.is_empty() && {
+            let aumid = lnk_aumid(&lnk);
+            aumid.eq_ignore_ascii_case(EXPLORER_AUMID) || is_arke_aumid(&aumid)
+        } {
             return Some(Target::Default);
         }
         return Target::directory(&direct);
@@ -61,12 +71,12 @@ pub(super) unsafe fn target(path: &str, installed: &std::path::Path) -> Option<T
 }
 
 pub(super) unsafe fn window(w: HWND, exe: &str) -> bool {
-    if !std::path::Path::new(exe).file_name().is_some_and(|name| name.eq_ignore_ascii_case("rust-explorer.exe")) {
+    if !std::path::Path::new(exe).file_name().is_some_and(|name| name.eq_ignore_ascii_case("arke.exe")) {
         return false;
     }
     let mut class = [0; 32];
     let n = GetClassNameW(w, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
-    String::from_utf16_lossy(&class[..n]) == "RustExplorer"
+    String::from_utf16_lossy(&class[..n]) == "ArkeWindow"
 }
 
 #[cfg(test)]
@@ -92,10 +102,11 @@ mod tests {
             let windows = expand_env(r"%windir%\explorer.exe");
             let folder = format!("/e,\"{}\"", dir.display());
             let old = shortcut(&dir, "File Explorer.lnk", &windows, "");
-            let rust = shortcut(&dir, "Rust Explorer.lnk", &rx.to_string_lossy(), "");
+            let rust = shortcut(&dir, "Arke.lnk", &rx.to_string_lossy(), "");
             let custom = shortcut(&dir, "My Folder.lnk", &windows, &folder);
             let files = vec![old.clone(), custom.clone(), rust];
             assert!(is_alias(None, "", "", EXPLORER_AUMID, &rx)); // stock Win11 PIDL-only link
+            assert!(is_alias(None, "", "", ARKE_AUMID, &rx));
             let enabled = load_pin_files(files.clone(), Some(&rx), false);
             assert_eq!(enabled.len(), 2);
             assert_eq!(wstr_of(&enabled[0].lnk), old.to_string_lossy());

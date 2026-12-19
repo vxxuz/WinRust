@@ -1,5 +1,5 @@
 //! Opens a Settings page (`ms-settings:...`). Settings is a Store app: it opens only while Explorer is the shell (activation
-//! fails with 0x80040900 otherwise, also with a shell window of our own registered). So with rust-explorer in place of Explorer:
+//! fails with 0x80040900 otherwise, also with a shell window of our own registered). So with rs-desktop in place of Explorer:
 //! start Explorer for as long as Settings is open, then end it again, which keeps the RAM saving. Done on a background thread:
 //! it waits for processes, a hook or UI thread must not. Shared by Win+I (reshell) and the topbar's menus.
 use crate::proc;
@@ -8,7 +8,7 @@ use windows_sys::Win32::{
     Foundation::{HWND, LPARAM},
     UI::{
         Input::KeyboardAndMouse::keybd_event,
-        WindowsAndMessaging::{EnumChildWindows, EnumWindows, FindWindowExW, GA_ROOT, GetAncestor, GetClassNameW, GetDesktopWindow, GetShellWindow, GetWindow, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow},
+        WindowsAndMessaging::{EnumChildWindows, EnumWindows, FindWindowExW, GA_ROOT, GetAncestor, GetClassNameW, GetDesktopWindow, GetShellWindow, GetWindow, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindowVisible, MSG, PM_NOREMOVE, PeekMessageW, SetForegroundWindow, ShowWindow, WM_QUIT},
     },
 };
 
@@ -191,22 +191,29 @@ fn explorer_is_configured_shell() -> bool {
 }
 
 /// At sign-in Explorer and WinRust start together, and Explorer becomes the shell only if no other desktop (Progman) or
-/// taskbar (Shell_TrayWnd) is there yet: with the bar or the rust-explorer desktop up first, the session had no shell
+/// taskbar (Shell_TrayWnd) is there yet: with the bar or the rs-desktop desktop up first, the session had no shell
 /// Explorer at all, and so no Settings (Win+I did nothing or left the desktop black). While Explorer is meant to stay the
 /// shell (ReplaceExplorer off), our windows wait for it. Returns at once in every other case, gives up when no explorer.exe
 /// has appeared within 10 s (it is not coming) and after `max` in any case. True when Explorer is the shell.
 pub fn wait_for_explorer(max: Duration) -> bool {
     let up = || explorer_shell() && explorer_tray();
-    if up() || crate::reg::get_dword(r"HKCU\Software\rs-shell", "ReplaceExplorer") == Some(1) || !explorer_is_configured_shell() {
+    if up() || max.is_zero() || crate::reg::get_dword(r"HKCU\Software\rs-shell", "ReplaceExplorer") == Some(1) || !explorer_is_configured_shell() {
         return up();
     }
+    // Hardened bounded wait (`H-R1-08`): cap synchronous wait <= 15 s, check WM_QUIT each 100 ms tick,
+    // and bail early at 6 s when no explorer.exe process exists.
+    let cap = max.min(Duration::from_secs(15));
     let t = std::time::Instant::now();
     while !up() {
-        let e = t.elapsed();
-        if e >= max || (e >= Duration::from_secs(10) && proc::pids("explorer.exe").is_empty()) {
+        let mut msg = MSG::default();
+        if unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), WM_QUIT, WM_QUIT, PM_NOREMOVE) } != 0 {
             return false;
         }
-        sleep(Duration::from_millis(250));
+        let e = t.elapsed();
+        if e >= cap || (e >= Duration::from_secs(6) && proc::pids("explorer.exe").is_empty()) {
+            return false;
+        }
+        sleep(Duration::from_millis(100));
     }
     true
 }
@@ -237,7 +244,8 @@ fn run(uri: &str) {
     if !explorer_shell() {
         lent = unsafe { windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, w(LENT).as_ptr()) };
         // our desktop is a window of class Progman too: with it up Explorer thinks a shell exists and starts as a plain folder host
-        proc::pids("rust-explorer.exe").into_iter().filter(|&p| has_desktop(p)).for_each(proc::kill);
+        // kill ONLY rs-desktop.exe --desktop (never kill arke.exe file manager windows!)
+        proc::pids("rs-desktop.exe").into_iter().filter(|&p| has_desktop(p)).for_each(proc::kill);
         // a frame host left from an earlier Explorer stays tied to that dead shell: the Settings frame it hosts is cloaked for
         // good. Without a shell its windows are not on screen anyway; COM starts a fresh one for the new Explorer.
         proc::pids("ApplicationFrameHost.exe").into_iter().for_each(proc::kill);
@@ -286,9 +294,10 @@ fn run(uri: &str) {
         }
         kill_stale();
         proc::kill_shell_explorers();
-        let rx = std::path::PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_default()).join(r"rust-explorer\rust-explorer.exe");
-        if rx.is_file() && !proc::pids("rust-explorer.exe").into_iter().any(has_desktop) {
-            let _ = Command::new(rx).arg("--desktop").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+        if let Some(desk) = crate::desktop_host()
+            && !proc::pids("rs-desktop.exe").into_iter().any(has_desktop)
+        {
+            let _ = Command::new(desk).arg("--desktop").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
         }
     }
     if !lent.is_null() {
@@ -338,7 +347,7 @@ pub fn open(uri: &str) {
     std::thread::spawn(move || run(&uri)); // shortcut: dies with the host process, which is long-lived (reshell, topbar)
 }
 
-/// `rust-explorer --settings <address>`: the desktop's helper, lives until Settings is closed.
+/// `rs-desktop --settings <address>`: the desktop's helper, lives until Settings is closed.
 pub fn open_and_wait(uri: &str) {
     run(uri);
 }

@@ -1,6 +1,6 @@
 //! Who the per-user settings belong to. UAC can be answered with another administrator's password: the installer then runs as
 //! that account, and its HKCU, `$PROFILE` and scheduled-task user are the wrong ones. The right account is the one whose
-//! explorer.exe (or, with Explorer replaced, topbar / rust-explorer) runs in this session; its SID goes to every child in
+//! explorer.exe (or, with Explorer replaced, topbar / rs-desktop) runs in this session; its SID goes to every child in
 //! WINRUST_SID, and `out()` aims `HKCU\...` at `HKU\<sid>` while it is set.
 use crate::*;
 use std::sync::OnceLock;
@@ -128,12 +128,12 @@ fn name_sid(account: &str) -> Option<String> {
     }
 }
 
-/// The SID of whoever runs this session's shell: explorer.exe, or topbar / rust-explorer / rs-shell when Explorer is
+/// The SID of whoever runs this session's shell: explorer.exe, or topbar / rs-desktop / rs-shell when Explorer is
 /// replaced. A plain Win32 probe: the earlier one asked PowerShell, and on a machine where that child cannot see the
 /// process list (WMI is not always reachable from an elevated installer) it answered "no shell" although the shell was
 /// right there.
 fn shell_sid(session: u32) -> Option<String> {
-    const NAMES: [&str; 4] = ["explorer.exe", "topbar.exe", "rust-explorer.exe", "rs-shell.exe"];
+    const NAMES: [&str; 4] = ["explorer.exe", "topbar.exe", "rs-desktop.exe", "rs-shell.exe"];
     let mut best: Option<(usize, bool, String)> = None; // (rank of the name, same session, SID)
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS as u32, 0);

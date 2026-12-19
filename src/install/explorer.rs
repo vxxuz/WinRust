@@ -1,4 +1,5 @@
-//! rust-explorer: the file manager that replaces Explorer as folder handler and (with rs-shell) as the shell.
+//! Arke + rs-desktop (`R4`, CLI ID `rust-explorer`): replaces Explorer as folder handler (`Koimsurai/Arke v0.13.2`)
+//! and (with `rs-shell.exe` + `rs-desktop.exe`) as the desktop shell (`ADR-005`).
 use crate::*;
 use windows_sys::Win32::System::Registry::{
     HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_DWORD, RRF_RT_REG_DWORD,
@@ -16,12 +17,6 @@ pub(crate) fn rx_dir() -> PathBuf {
     program_files().join("rust-explorer")
 }
 
-// ---------- rust-explorer: file manager + Explorer replacement ----------
-//
-// Install: our files in Program Files, folders / drives opened from any program go to rust-explorer (HKCU class verbs of the
-// installing user), rs-shell --overlay starts at sign-in and, with the ReplaceExplorer switch, ends the shell Explorer once topbar
-// and the rust-explorer desktop are on screen. AutoRestartShell is set to 0 so Windows does not bring Explorer back.
-// Uninstall puts everything back and starts Explorer again. rs-shell itself hands the session back to Explorer if topbar dies.
 pub(crate) const RX_STATE: &str = r"HKLM\SOFTWARE\plugin-launcher\rust-explorer";
 pub(crate) const WINLOGON_KEY: &str = r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon";
 const RX_SETUP_PENDING: Dword<'static> = (RX_STATE, "SetupPending");
@@ -181,7 +176,7 @@ fn restore_service_trim() -> Result<(), String> {
     if !errors.is_empty() {
         return Err(errors.join("; "));
     }
-    if !restored && rx_dir().join("rust-explorer.exe").is_file() {
+    if !restored && (rx_dir().join("rs-desktop.exe").is_file() || rx_dir().join("rust-explorer.exe").is_file()) {
         WARN.lock().unwrap().push(t!(
             "исходные настройки служб не сохранены; текущие значения оставлены как есть",
             "no service settings were backed up; the current values were left in place", ja: "サービス設定のバックアップがありません。現在の値はそのままにしました", pt: "nenhuma configuração de serviço foi salva em backup; os valores atuais foram mantidos", zh: "未备份服务设置；已保留当前值", es: "no se guardó copia de la configuración de los servicios; se dejaron los valores actuales", de: "Es wurden keine Dienst-Einstellungen gesichert; die aktuellen Werte bleiben unverändert", fr: "aucun paramètre de service n’a été sauvegardé ; les valeurs actuelles ont été conservées", tr: "hiçbir hizmet ayarı yedeklenmedi; mevcut değerler olduğu gibi bırakıldı", tw: "未備份任何服務設定；已保留目前的值"
@@ -246,12 +241,19 @@ fn folder_string(subkey: &str, name: &str) -> Result<folder_backup::RegistryStri
 fn our_folder_binding(sid: &str, verb: &str) -> Result<bool, String> {
     use folder_backup::RegistryString;
     let subkey = format!(r"{}\command", folder_subkey(sid, verb));
+    let delegate = folder_string(&subkey, "DelegateExecute")?;
+    if delegate.is_arke_com_delegate() {
+        return Ok(true);
+    }
     let RegistryString::Text(command) = folder_string(&subkey, "")? else { return Ok(false) };
-    let executable = rx_dir().join("rust-explorer.exe");
-    if !folder_backup::uses_executable(&command, &executable.to_string_lossy()) {
+    let arke = arke_exe();
+    let legacy = rx_dir().join("rust-explorer.exe");
+    if !folder_backup::uses_executable(&command, &arke.to_string_lossy())
+        && !folder_backup::uses_executable(&command, &legacy.to_string_lossy())
+    {
         return Ok(false);
     }
-    Ok(folder_string(&subkey, "DelegateExecute")?.allows_direct_command())
+    Ok(delegate.allows_direct_command())
 }
 
 fn clear_folder_binding(sid: &str, verb: &str) -> Result<(), String> {
@@ -355,7 +357,9 @@ fn remove_dword((key, name): Dword<'_>) -> Result<(), String> {
 
 pub(crate) fn rx_installed() -> bool {
     // An interrupted or damaged installation can still have registry changes to undo.
-    rx_dir().join("rust-explorer.exe").is_file()
+    rx_dir().join("rs-desktop.exe").is_file()
+        || rx_dir().join("rust-explorer.exe").is_file()
+        || arke_installed_for(ArkeOwner::Shell)
         || !matches!(AUTO_RESTART_SHELL.load(trim_read), Ok(None))
 }
 
@@ -366,9 +370,14 @@ pub(crate) fn rx_install() -> Result<(), String> {
     // An older installation may already have applied the tweaks without saving the originals.
     let has_snapshot = AUTO_RESTART_SHELL.load(trim_read)?.is_some();
     let setup_pending = trim_read(RX_SETUP_PENDING)? == Some(1);
-    let first_setup = setup_pending || (!rx_dir().join("rust-explorer.exe").is_file() && !has_snapshot);
-    with_payload(&["rust-explorer.exe", "rs-shell.exe"], |d| {
-        for n in ["rs-shell.exe", "rust-explorer.exe"] {
+    let has_desktop_bin = rx_dir().join("rs-desktop.exe").is_file() || rx_dir().join("rust-explorer.exe").is_file();
+    let first_setup = setup_pending || (!has_desktop_bin && !has_snapshot);
+
+    // Acquire & verify Koimsurai/Arke v0.13.2 (4-layer crypto, SEC-03 staging) BEFORE touching shell or folder bindings.
+    install_shared_arke(ArkeOwner::Shell)?;
+
+    with_payload(&["rs-desktop.exe", "rs-shell.exe"], |d| {
+        for n in ["rs-shell.exe", "rs-desktop.exe", "rust-explorer.exe"] {
             let _ = run("taskkill", &["/f", "/im", n]); // an update: a running exe cannot be overwritten
         }
         fs::create_dir_all(rx_dir()).map_err(|e| e.to_string())?;
@@ -376,11 +385,13 @@ pub(crate) fn rx_install() -> Result<(), String> {
             run("reg", &["add", RX_STATE, "/f"])?;
             trim_write(RX_SETUP_PENDING, 1)?;
         }
-        let (fm, sh) = (rx_dir().join("rust-explorer.exe"), rx_dir().join("rs-shell.exe"));
-        put(&d.join("rust-explorer.exe"), &fm)?;
+        let (desk, sh) = (rx_dir().join("rs-desktop.exe"), rx_dir().join("rs-shell.exe"));
+        put(&d.join("rs-desktop.exe"), &desk)?;
         put(&d.join("rs-shell.exe"), &sh)?;
-        // folders and drives opened by other programs, the desktop, Win+R: rust-explorer. DelegateExecute is emptied on purpose:
-        // while it is set, Windows ignores the command and uses Explorer's built-in handler.
+        let _ = fs::remove_file(rx_dir().join("rust-explorer.exe"));
+        let fm = arke_exe();
+        // folders and drives opened by other programs, the desktop, Win+R: Arke (single writer policy, ADR-005).
+        // DelegateExecute is emptied on purpose: while it is set, Windows ignores the command and uses Explorer's handler.
         // Another file manager's verbs (Directory Opus, Total Commander) are exported first, once, and imported back on uninstall.
         let sid = &init()?.sid;
         for (i, k) in RX_FOLDERS.iter().enumerate() {
@@ -429,8 +440,9 @@ pub(crate) fn rx_install() -> Result<(), String> {
             apply_service_trim();
             remove_dword(RX_SETUP_PENDING)?;
         }
-        // the bar's Start panel and the search list Start Menu shortcuts only: without one rust-explorer has no entry (and no icon) there
-        soft(t!("ярлык «Rust Explorer» в меню Пуск не создан", "Start menu shortcut 'Rust Explorer' was not created", ja: "スタート メニューのショートカット「Rust Explorer」を作成できませんでした", pt: "O atalho 'Rust Explorer' do menu Iniciar não foi criado", zh: "开始菜单快捷方式「Rust Explorer」未创建", es: "no se creó el acceso directo «Rust Explorer» del menú Inicio", de: "Die Startmenü-Verknüpfung „Rust Explorer“ wurde nicht erstellt", fr: "le raccourci « Rust Explorer » du menu Démarrer n’a pas été créé", tr: "Başlat menüsünde 'Rust Explorer' oluşturamadım", tw: "未建立「開始」功能表捷徑「Rust Explorer」"), shortcut(&start_lnk("Rust Explorer"), &fm, ""));
+        let _ = fs::remove_file(start_lnk("Rust Explorer"));
+        // the bar's Start panel and search list Start Menu shortcuts only: without one Arke has no entry (and no icon) there
+        soft(t!("ярлык «Arke» в меню Пуск не создан", "Start menu shortcut 'Arke' was not created", ja: "スタート メニューのショートカット「Arke」を作成できませんでした", pt: "O atalho 'Arke' do menu Iniciar não foi criado", zh: "开始菜单快捷方式「Arke」未创建", es: "no se creó el acceso directo «Arke» del menú Inicio", de: "Die Startmenü-Verknüpfung „Arke“ wurde nicht erstellt", fr: "le raccourci « Arke » du menu Démarrer n’a pas été créé", tr: "Başlat menüsünde 'Arke' kısayolu oluşturulamadı", tw: "未建立「開始」功能表捷徑「Arke」"), arke_shortcut_aumid(&start_lnk("Arke"), &fm));
         // Start it now, with the user's normal token. The logon task does exactly that (the user's limited token, --overlay);
         // `explorer.exe <shortcut>` is only the fallback: with Explorer not the shell it shows "File system error
         // (-2147219195)" instead of opening the shortcut.
@@ -446,8 +458,10 @@ pub(crate) fn rx_install() -> Result<(), String> {
 
 pub(crate) fn rx_uninstall() -> Result<(), String> {
     let has_snapshot = AUTO_RESTART_SHELL.load(trim_read)?.is_some();
+    let has_desktop_bin = rx_dir().join("rs-desktop.exe").is_file() || rx_dir().join("rust-explorer.exe").is_file();
     if !has_snapshot && trim_read(RX_SETUP_PENDING)? == Some(1) {
         // The installer writes the shell associations only after it captures the baseline.
+        let _ = uninstall_shared_arke(ArkeOwner::Shell);
         let dir = rx_dir();
         match fs::remove_dir_all(&dir) {
             Ok(()) => {}
@@ -456,19 +470,24 @@ pub(crate) fn rx_uninstall() -> Result<(), String> {
         }
         return remove_dword(RX_SETUP_PENDING);
     }
-    if !has_snapshot && !rx_dir().join("rust-explorer.exe").is_file() {
+    if !has_snapshot && !has_desktop_bin && !arke_installed_for(ArkeOwner::Shell) {
         return Ok(());
     }
     let service_restore = restore_service_trim();
     // Windows may restart its shell again; our hooks off; then the shell back, unelevated, only if none is running
-    if !AUTO_RESTART_SHELL.restore(trim_read, trim_write, remove_dword)? && rx_dir().join("rust-explorer.exe").is_file() {
+    if !AUTO_RESTART_SHELL.restore(trim_read, trim_write, remove_dword)? && has_desktop_bin {
         WARN.lock().unwrap().push(MISSING_AUTO_RESTART_BACKUP.get().into());
     }
     let _ = run("reg", &["delete", RUN_KEY, "/v", "rs-overlay", "/f"]);
     let _ = run("schtasks", &["/delete", "/tn", "rs-overlay", "/f"]);
     let _ = run("reg", &["delete", RX_SWITCH, "/f"]);
+    // Gracefully stop Arke (when Shell is the last owner) and clear any Arke UI handler before restoring `.reg` backups.
+    if !arke_installed_for(ArkeOwner::App) {
+        let _ = arke_quit_graceful(10);
+    }
+    let _ = arke_restore_explorer();
     let folder_restore = restore_folder_bindings();
-    for n in ["rs-shell.exe", "rust-explorer.exe"] {
+    for n in ["rs-shell.exe", "rs-desktop.exe", "rust-explorer.exe"] {
         let _ = run("taskkill", &["/f", "/im", n]);
     }
     winrust_common::settings::ensure_explorer_shell();
@@ -478,6 +497,7 @@ pub(crate) fn rx_uninstall() -> Result<(), String> {
     // Complete the shell hand-off even if a service failed to return to its saved state.
     service_restore?;
     let _ = fs::remove_file(start_lnk("Rust Explorer"));
+    uninstall_shared_arke(ArkeOwner::Shell)?;
     let remove_snapshot = run("reg", &["delete", RX_STATE, "/f"]);
     if has_snapshot {
         remove_snapshot?;

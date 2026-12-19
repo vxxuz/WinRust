@@ -410,8 +410,6 @@ unsafe fn bar_top() -> i32 {
     if at_top() { 0 } else { GetSystemMetrics(SM_CYSCREEN) - bar_h() - dock_gap() }
 }
 
-// ---------- taskbar / appbar ----------
-
 const FCELL: i32 = 38;
 
 /// (columns, window width, window height) for the current number of icons.
@@ -679,8 +677,6 @@ mod tray_flyout_tests {
     }
 }
 
-// ---------- tray tooltip: a small popup under the icon after the mouse rests on it ----------
-
 unsafe fn tip_font() -> HFONT {
     CreateFontW(-sc(12), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(ui_face()).as_ptr())
 }
@@ -794,8 +790,6 @@ unsafe fn show_tip(s: String, cx: i32) {
     SetWindowPos(tw, HWND_TOPMOST, x, if at_top() { bar_h() - bar_off() + sc(6) } else { bar_top() + bar_off() - h - sc(6) }, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     InvalidateRect(tw, null(), 1);
 }
-
-// ---------- Alt+Tab switcher: a grid of the open windows with live previews, most recently used first (#92) ----------
 
 const SW_CLIP_TIMER: usize = 9;
 
@@ -1127,7 +1121,7 @@ unsafe fn place(hwnd: HWND) {
         ab.rc.top = ab.rc.bottom - strip;
     }
     SHAppBarMessage(ABM_SETPOS, &mut ab);
-    // No explorer (rs-shell / rust-explorer): nobody handles appbars, so set the work area ourselves. Without it maximized
+    // No explorer (rs-shell / rs-desktop): nobody handles appbars, so set the work area ourselves. Without it maximized
     // windows slide under the bar and, covering the whole monitor, count as "fullscreen" and hide the bar.
     // Also with Explorer: it does not always honour the appbar when its own taskbar is hidden (#89).
     let work = if vert() { if ab.uEdge == ABE_LEFT { RECT { left: ab.rc.right, top: 0, right: cx, bottom: cy } } else { RECT { left: 0, top: 0, right: ab.rc.left, bottom: cy } } } else if at_top() { RECT { left: 0, top: ab.rc.bottom, right: cx, bottom: cy } } else { RECT { left: 0, top: 0, right: cx, bottom: ab.rc.top } };
@@ -1282,8 +1276,6 @@ unsafe fn fit_restored(w: HWND) {
     let work = mi.rcWork;
     SetWindowPos(w, null_mut(), work.left, work.top, work.right - work.left, work.bottom - work.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
 }
-
-// ---------- data: windows, pins, tray apps, volume, wifi, battery ----------
 
 thread_local! {
     static EXE_CACHE: RefCell<HashMap<usize, (u32, String)>> = RefCell::new(HashMap::new()); // hwnd -> (pid, exe): refresh runs twice a second
@@ -1701,7 +1693,7 @@ unsafe fn taskband_links() -> Vec<((String, String), PathBuf)> {
             continue;
         }
         // most entries point at a .lnk (the pin's own in the TaskBar folder, or one in ImplicitAppShortcuts for a browser
-        // profile): that file is the pin; one whose file is gone (File Explorer replaced by rust-explorer) is no pin at all.
+        // profile): that file is the pin; one whose file is gone (File Explorer replaced by Arke) is no pin at all.
         // The unpinned list holds the resolved key (unpin() reads it from that same file), so it is checked after resolving.
         if key.0.ends_with(".lnk") {
             let real = PathBuf::from(&key.0);
@@ -1808,7 +1800,7 @@ fn file_explorer_exe() -> String {
 
 /// Keep the original pin matching for standalone installs that do not replace the Windows shell.
 fn as_pinned_exe(exe: &str, explorer: &str, explorer_pinned: bool) -> String {
-    if explorer_pinned && exe.ends_with(r"\rust-explorer\rust-explorer.exe") { explorer.to_string() } else { exe.to_string() }
+    if explorer_pinned && exe.ends_with(r"\winrust-arke\arke.exe") { explorer.to_string() } else { exe.to_string() }
 }
 
 /// `...\app-1.0.9001\discord.exe` without the version folder: Squirrel apps (Discord, Slack...) move on every update.
@@ -2084,10 +2076,6 @@ fn refresh_status() {
     }
 }
 
-// ---------- layout / hit-testing ----------
-
-// ---------- Restart and Shut down on the bar (#173): one pill between the system group and the clock ----------
-
 fn power_off_marker() -> PathBuf {
     appdata_file("topbar-no-power.txt")
 }
@@ -2147,7 +2135,7 @@ pub(crate) fn close_bar() {
         let with = |exe: &str, arg: &str| proc::pids(exe).into_iter().filter(|&p| proc::cmdline(p).is_some_and(|c| c.contains(arg))).collect::<Vec<_>>();
         with("rs-shell.exe", "--overlay").into_iter().for_each(proc::kill); // it restarts a missing bar
         if find_other("Shell_TrayWnd").is_null() {
-            with("rust-explorer.exe", "--desktop").into_iter().for_each(proc::kill); // Explorer does not become the shell next to it
+            with("rs-desktop.exe", "--desktop").into_iter().for_each(proc::kill); // Explorer does not become the shell next to it
             settings::mark_autostart_done();
             if !(proc::elevated() && launch::program(r"C:\Windows\explorer.exe")) {
                 let _ = proc::start_shell_explorer();
@@ -2498,8 +2486,6 @@ unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
     if d < 0 || d % (l.bw + l.gap) >= l.bw || i >= n { NONE } else { slot_key(i, lead_keys(), opt(Opt::StartFirst) != 0, sl) }
 }
 
-// ---------- animation ----------
-
 fn mix(a: u32, b: u32, t: f32) -> u32 {
     let ch = |s: u32| {
         let (x, y) = (((a >> s) & 255) as f32, ((b >> s) & 255) as f32);
@@ -2671,8 +2657,8 @@ unsafe fn fg_covers(bar: HWND) -> Option<RECT> {
     }
     let mut cls = [0u16; 64];
     let n = GetClassNameW(fg, cls.as_mut_ptr(), 64).max(0) as usize;
-    if matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "RustExplorer" | "WinRustClip" | "WinRustBarSettings") {
-        return None; // the desktop itself is full size (rs-shell's desktop is a rust-explorer window; a file manager is never "fullscreen")
+    if matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "ArkeWindow" | "WinRustClip" | "WinRustBarSettings") {
+        return None; // the desktop itself is full size (rs-shell's desktop is an rs-desktop window; a file manager is never "fullscreen")
     }
     let mut r: RECT = zeroed();
     GetWindowRect(fg, &mut r);
@@ -3617,8 +3603,6 @@ unsafe fn paint(hwnd: HWND) {
     EndPaint(hwnd, &ps);
 }
 
-// ---------- input ----------
-
 /// Presses the keys in order, releases them in reverse (e.g. Win+A).
 unsafe fn keys(vks: &[u16]) {
     let send = |vk: u16, up: bool| {
@@ -4264,8 +4248,6 @@ unsafe extern "system" fn snap_proc(_: windows_sys::Win32::UI::Accessibility::HW
         SetWindowPos(w, null_mut(), a.left + half, a.top, half, a.bottom - a.top, SWP_NOZORDER | SWP_NOACTIVATE);
     }
 }
-
-// ---------- window magnet (#133): a dragged window that ends near a screen edge or another window's edge sticks to it ----------
 
 thread_local! {
     static DRAG_SIZE: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
@@ -5311,7 +5293,7 @@ mod tests {
     #[test]
     fn file_manager_windows_belong_to_the_file_explorer_pin() {
         use super::as_pinned_exe;
-        let (rx, ex) = (r"c:\program files\rust-explorer\rust-explorer.exe", r"c:\windows\explorer.exe");
+        let (rx, ex) = (r"c:\program files\winrust-arke\arke.exe", r"c:\windows\explorer.exe");
         assert_eq!(as_pinned_exe(rx, ex, true), ex); // the pin the user clicks gets the windows
         assert_eq!(as_pinned_exe(rx, ex, false), rx); // no such pin: the file manager's own pin keeps them
         assert_eq!(as_pinned_exe(r"c:\tools\other.exe", ex, true), r"c:\tools\other.exe");

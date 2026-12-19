@@ -1,4 +1,4 @@
-//! Windows Service Control Manager operations for rust-explorer.
+//! Windows Service Control Manager operations for Arke + rs-desktop (`R4`).
 use super::service_state::ServiceState;
 use crate::{run, wide};
 use std::{ptr::{null, null_mut}, thread, time::{Duration, Instant}};

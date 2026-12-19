@@ -36,7 +36,7 @@ fn targets(name: &str) -> Vec<PathBuf> {
         "rs-du.exe" => vec![tm_dir().join(name)],
         "debloat.exe" => vec![tm_dir().join(name), db_dir().join(name)],
         "topbar.exe" | "reshell.exe" => vec![bar_dir().join(name)],
-        "rust-explorer.exe" => vec![rx_dir().join(name), files_dir().join(FILES_EXE)],
+        "rs-desktop.exe" => vec![rx_dir().join(name)], // Arke (AGPL-3.0-only) is updated separately from WinRust PAYLOAD (`LIC-10` / `D3`)
         "rs-shell.exe" => vec![rx_dir().join(name)],
         "wintools.exe" => vec![wt_dir().join(name)],
         "wiztree.exe" => vec![wz_dir().join(name)], // never Program Files\wiztree: that path is also the real WizTree.exe (#410)

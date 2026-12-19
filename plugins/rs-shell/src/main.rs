@@ -6,8 +6,8 @@
 // rs-shell --overlay    run NEXT TO explorer.exe (it stays the shell): topbar + desktop + keep the bar alive. Started at logon by the "rs-overlay" scheduled task (HKCU Run as the fallback).
 // Put it next to topbar.exe. Recovery from a black screen: Ctrl+Alt+Del -> Task Manager -> run explorer.exe,
 // then `rs-shell --disable`; or sign in as another admin and run `reg delete` on the key printed by --enable.
-// Also: starts `rust-explorer.exe --desktop` (desktop icons), Win+D = show desktop / bring the windows back (winrust-common),
-// Win+E = file manager (rust-explorer.exe if next to us). Put rust-explorer.exe next to rs-shell.exe.
+// Also: starts `rs-desktop.exe --desktop` (desktop icons), Win+D = show desktop / bring the windows back (winrust-common),
+// Win+E = file manager (`winrust_common::file_manager()`, i.e. Arke, fallback explorer.exe). Put rs-desktop.exe next to rs-shell.exe.
 // shortcuts: Win+D only minimizes ordinary top-level windows (no per-monitor / virtual-desktop logic),
 // Run/Startup entries are started through `cmd /c start` (no RunOnce, no startup-delay rules, no disabled-list in
 // StartupApproved), topbar's "open" still shells out to explorer.exe for /select; upgrade when those matter.
@@ -103,7 +103,7 @@ fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
 
 fn dir() -> PathBuf { std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())).unwrap_or_default() }
 
-/// An exe next to us, else the one the topbar plugin installed (the rust-explorer plugin keeps only its own files in its folder).
+/// An exe next to us, else the one the topbar plugin installed (the rs-desktop/rs-shell folder keeps only its own files).
 fn find_exe(name: &str) -> PathBuf {
     let own = dir().join(name);
     if own.exists() { return own; }
@@ -182,6 +182,9 @@ fn log(msg: &str) {
     let _ = std::fs::create_dir_all(&dir);
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("log.txt")) { let _ = writeln!(f, "[{t}] {msg}"); }
+    let low = msg.to_ascii_lowercase();
+    let lvl = if low.contains("err(") || low.contains("fail") || low.contains("fallback") { "ERROR" } else { "INFO" };
+    winrust_common::error_log::log_event(lvl, "rs-shell", msg);
 }
 
 fn run_shell() {
@@ -207,8 +210,8 @@ fn run_shell() {
     if !bar_up() { log(&format!("topbar spawn -> {:?}", quiet(find_exe("topbar.exe")).spawn().map(|_| ()))); }
     let hotkeys = find_exe("reshell.exe"); // lives in topbar's folder, not ours
     if hotkeys.exists() { log(&format!("reshell spawn -> {:?}", quiet(&hotkeys).spawn().map(|_| ()))); }
-    let desktop = dir().join("rust-explorer.exe");
-    // the rust-explorer desktop: class "Progman" (so Wallpaper Engine finds it), title "rs-desktop" (explorer's is "Program Manager")
+    let desktop = dir().join("rs-desktop.exe");
+    // the rs-desktop host: class "Progman" (so Wallpaper Engine finds it), title "rs-desktop" (explorer's is "Program Manager")
     let desktop_up = || unsafe { !FindWindowW(wide("Progman").as_ptr(), wide("rs-desktop").as_ptr()).is_null() };
     log(&format!("desktop exe {} exists={} up={}", desktop.display(), desktop.exists(), desktop_up()));
     if desktop.exists() && !desktop_up() { log(&format!("desktop spawn -> {:?}", quiet(&desktop).arg("--desktop").spawn().map(|_| ()))); }
@@ -226,7 +229,10 @@ fn hotkey_loop() {
         while GetMessageW(&mut m, ptr::null_mut(), 0, 0) > 0 {
             match (m.message == WM_HOTKEY).then_some(m.wParam) {
                 Some(1) => winrust_common::desktop::toggle(),
-                Some(2) => { let fm = dir().join("rust-explorer.exe"); let _ = quiet(if fm.exists() { fm } else { "explorer.exe".into() }).spawn(); }
+                Some(2) => {
+                    let fm = winrust_common::file_manager().unwrap_or_else(|| "explorer.exe".into());
+                    let _ = quiet(fm).spawn();
+                }
                 _ => {}
             }
         }
@@ -244,6 +250,7 @@ fn supervise() {
             starts += 1;
             if starts > 3 || quiet(find_exe("topbar.exe")).spawn().is_err() {
                 // topbar will not stay up: hand the session to explorer so the user is never left with nothing
+                log(&format!("topbar supervisor fallback to explorer.exe after starts={starts}"));
                 let _ = quiet(find_exe("topbar.exe")).arg("--restore").creation_flags(NO_WINDOW).status();
                 let _ = quiet("explorer.exe").spawn();
                 std::process::exit(0);
@@ -255,9 +262,9 @@ fn supervise() {
 }
 
 /// `rs-shell --overlay`: runs next to explorer.exe, which stays the real shell (Win+D / Win+E / wallpaper / Run keys are
-/// its job). Starts topbar and the rust-explorer desktop on top of it and keeps the bar alive. Started from the user's
+/// its job). Starts topbar and the rs-desktop desktop host on top of it and keeps the bar alive. Started from the user's
 /// Run key, so it can live in a folder the user owns (Windows stopped starting our own shell at logon).
-/// The rust-explorer plugin's "replace Explorer" switch (HKCU\Software\rs-shell\ReplaceExplorer = 1).
+/// The shell-replacement plugin's "replace Explorer" switch (HKCU\Software\rs-shell\ReplaceExplorer = 1).
 fn replace_on() -> bool {
     winrust_common::reg::get_dword(r"HKCU\Software\rs-shell", "ReplaceExplorer") == Some(1)
 }
@@ -392,7 +399,7 @@ fn overlay() {
     let hk = find_exe("reshell.exe");
     if hk.exists() { log(&format!("reshell spawn -> {:?}", quiet(&hk).spawn().map(|_| ()))); }
     let _ = wp.join(); // the BMP conversion (only on a fresh install or a new wallpaper) finishes before the desktop paints it
-    let desktop = dir().join("rust-explorer.exe");
+    let desktop = dir().join("rs-desktop.exe");
     let up = || unsafe { !FindWindowW(wide("Progman").as_ptr(), wide("rs-desktop").as_ptr()).is_null() };
     if policy.custom_desktop && desktop.exists() && !up() { log(&format!("desktop spawn -> {:?}", quiet(&desktop).arg("--desktop").spawn().map(|_| ()))); }
     if replace {

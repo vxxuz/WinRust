@@ -1,8 +1,6 @@
 //! wiztree, photoview, rust-settings, debloat, purge: small stand-alone tools, one exe each in its own Program Files folder.
 use crate::*;
 
-// ---------- wiztree, photoview, debloat: small stand-alone tools, one exe each in its own Program Files folder ----------
-
 /// WinRust Disk's own folder. It used to be Program Files\wiztree, which on a case-blind file system is the folder of the
 /// real WizTree: installing overwrote its WizTree.exe, the updater kept doing so, and removing deleted the folder (#410).
 pub(crate) fn wz_dir() -> PathBuf {
@@ -252,28 +250,37 @@ pub(crate) fn st_uninstall() -> Result<(), String> {
     Ok(())
 }
 
-/// rust-explorer as a plain file manager next to the Windows taskbar (#196): nothing replaced, no topbar needed.
-/// The copy has its own name: installing or removing it must not end the rust-explorer that is the shell.
+/// Legacy standalone folder (`%ProgramFiles%\winrust-files\rs-files.exe`) retained solely for upgrade/uninstall cleanup.
 pub(crate) fn files_dir() -> PathBuf {
     program_files().join("winrust-files")
 }
 
 pub(crate) const FILES_EXE: &str = "rs-files.exe";
 
+/// True when standalone `R3` `Arke (App)` is installed (or a legacy `winrust-files\rs-files.exe` copy awaits migration/removal).
+#[allow(dead_code)]
+pub(crate) fn files_installed() -> bool {
+    arke_installed_for(ArkeOwner::App) || files_dir().join(FILES_EXE).is_file()
+}
+
+/// Standalone `Koimsurai/Arke v0.13.2` (`R3`, `AGPL-3.0-only`) next to the Windows taskbar: nothing replaced, no topbar needed.
+/// Shares `%ProgramFiles%\WinRust-Arke\arke.exe` via refcount (`ArkeOwner::App`) and removes any legacy `winrust-files` copy.
 pub(crate) fn files_install() -> Result<(), String> {
-    with_payload(&["rust-explorer.exe"], |d| {
-        let dst = files_dir().join(FILES_EXE);
-        i18n::proc::kill_exe(&dst);
-        fs::create_dir_all(files_dir()).map_err(|e| e.to_string())?;
-        put(&d.join("rust-explorer.exe"), &dst)?;
-        soft("WinRust Explorer", shortcut(&start_lnk("WinRust Explorer"), &dst, ""));
-        Ok(())
-    })
+    install_shared_arke(ArkeOwner::App)?;
+    soft("Arke", arke_shortcut_aumid(&start_lnk("Arke"), &arke_exe()));
+    let _ = fs::remove_file(start_lnk("WinRust Explorer"));
+    if files_dir().exists() {
+        tool_remove(FILES_EXE, &files_dir(), None);
+    }
+    Ok(())
 }
 
 pub(crate) fn files_uninstall() -> Result<(), String> {
-    tool_remove(FILES_EXE, &files_dir(), Some("WinRust Explorer"));
-    Ok(())
+    let _ = fs::remove_file(start_lnk("WinRust Explorer"));
+    if files_dir().exists() {
+        tool_remove(FILES_EXE, &files_dir(), None);
+    }
+    uninstall_shared_arke(ArkeOwner::App)
 }
 
 /// Also moves an old install out of the real WizTree's folder: the shortcut then points at the new place.

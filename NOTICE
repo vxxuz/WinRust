@@ -1,0 +1,49 @@
+WinRust
+Copyright (c) 2026 Lemxy
+
+This product is dual-licensed under the MIT License or the Apache License,
+Version 2.0 (see LICENSE-MIT and LICENSE-APACHE).
+
+This product includes third-party software derived from GodrezJr2/MacDock
+(plugins/macdock/), developed by Jayson Christopher Lim and licensed solely
+under the MIT License (see plugins/macdock/LICENSE and THIRD_PARTY_LICENSES).
+The Apache License 2.0 patent grant applies only to original WinRust
+contributions and does not extend to third-party MIT-only upstream code.
+
+This product also incorporates selective Dynamic Island design and Rust logic
+derived from Rover1218/PixelPerch (v1.3.0, pinned commit
+c73b9271dc6e2d974fab979589a619cfcec0ab83; note that upstream git tag v1.3.0
+points to 1a185647ab010a7fdb2444cc28c166a5509524a5 with identical LICENSE
+SHA-256 cd772b87419ff1b08c720eb7ef1a241d04467062b2d7bc31b1086235c1621499,
+adapted selectively within plugins/macdock/), developed by Rover1218 and
+licensed solely under the MIT License (see THIRD_PARTY_LICENSES and
+plugins/macdock/UPSTREAM.md). The Apache License 2.0 patent grant does not
+extend to MIT-only upstream code.
+
+Separate Optional Companion (Mere Aggregate — Not Embedded):
+WinRust optionally orchestrates installation and arms-length CLI launch of
+Koimsurai/Arke v0.13.2 (https://github.com/Koimsurai/Arke, pinned commit
+4cad40ee2b63a7b6bec084c3e57eff5e8dc6f7a3), an independent Rust file manager
+licensed under the GNU Affero General Public License v3.0 only (AGPL-3.0-only).
+Arke is NEVER embedded inside WinRust.exe or payload/, is NEVER linked into
+WinRust's MIT OR Apache-2.0 binaries (including rs-desktop.exe), and is kept
+strictly as a separate mere aggregate under GNU AGPLv3 §5 in
+%ProgramFiles%\WinRust-Arke\ (installed only on explicit user opt-in via
+verified HTTPS download from official GitHub Releases or an offline companion
+bundle checked with SHA-256 and Minisign). The upstream Arke v0.13.2 binary is
+unsigned (no Authenticode signature), so Windows SmartScreen may warn on first
+run. Arke v0.13.2 incorporates nucleo-matcher 0.3.1 (MPL-2.0, patched #1648 at
+third_party/nucleo-matcher/src/exact.rs); full Arke notices, license texts,
+and corresponding source offer (SOURCE_OFFER.txt) are installed alongside
+arke.exe and summarized in THIRD_PARTY_LICENSES.
+
+WinRust's installer (plugin-launcher.exe) uses minisign-verify (0.2.5, MIT
+License) solely to cryptographically verify external Arke companion signatures.
+
+Trademark Notice:
+Windows is a registered trademark of Microsoft Corporation.
+macOS, Dock, Spotlight, and Launchpad are trademarks of Apple Inc.
+Arke is an independent open-source project by Koimsurai (AGPL-3.0-only).
+WinRust and its dock and companion integrations are independent open-source
+utilities not affiliated with, endorsed by, or sponsored by Microsoft
+Corporation, Apple Inc., or Koimsurai.

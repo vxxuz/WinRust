@@ -37,7 +37,7 @@ unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> BOOL {
     }
 }
 
-/// The desktop itself (Explorer's, or the rust-explorer one, which also registers as "Progman") must never be minimized.
+/// The desktop itself (Explorer's, or the rs-desktop one, which also registers as "Progman") must never be minimized.
 fn is_desktop(h: HWND) -> bool {
     let mut cls = [0u16; 32];
     let n = unsafe { GetClassNameW(h, cls.as_mut_ptr(), cls.len() as i32) } as usize;

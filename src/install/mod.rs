@@ -1,6 +1,7 @@
 //! Install logic, shared by the window and the command line so both do exactly the same thing:
 //! process/registry helpers, the embedded payload, and one file per plugin with its install/uninstall pair.
 use crate::*;
+mod arke;
 mod explorer;
 mod journal;
 mod search;
@@ -9,7 +10,7 @@ mod taskmgr;
 mod tools;
 mod topbar;
 mod trial;
-pub(crate) use {explorer::*, journal::*, search::*, session::*, taskmgr::*, tools::*, topbar::*, trial::*};
+pub(crate) use {arke::*, explorer::*, journal::*, search::*, session::*, taskmgr::*, tools::*, topbar::*, trial::*};
 
 pub(crate) fn out(prog: &str, args: &[&str]) -> Result<String, String> {
     // reg.exe: HKCU means the signed-in user's, not the elevated account's (see session.rs)
@@ -44,8 +45,102 @@ pub(crate) fn start_lnk(name: &str) -> PathBuf {
     program_data().join(format!(r"Microsoft\Windows\Start Menu\Programs\{name}.lnk"))
 }
 
+/// Escapes a string for safe embedding inside a PowerShell single-quoted literal `'...'` (SEC-04).
+/// Strips NUL/CR/LF control characters and doubles every single quote (`'` -> `''`).
+pub(crate) fn escape_ps_single_quoted(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\'' => out.push_str("''"),
+            '\0' | '\r' | '\n' => {}
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Encodes a PowerShell script as Base64 UTF-16LE for `-EncodedCommand` (SEC-04).
+pub(crate) fn encode_ps_command(script: &str) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = (chunk[0] as u32) << 16
+            | (*chunk.get(1).unwrap_or(&0) as u32) << 8
+            | *chunk.get(2).unwrap_or(&0) as u32;
+        out.push(TABLE[(n >> 18) as usize & 63] as char);
+        out.push(TABLE[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { TABLE[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+/// Builds a PowerShell shortcut creation script with safely escaped single-quoted literals (SEC-04).
+pub(crate) fn build_shortcut_script(lnk: &Path, target: &Path, args: &str) -> String {
+    let lnk_esc = escape_ps_single_quoted(&lnk.to_string_lossy());
+    let target_esc = escape_ps_single_quoted(&target.to_string_lossy());
+    let args_esc = escape_ps_single_quoted(args);
+    format!(
+        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{lnk_esc}'); $s.TargetPath='{target_esc}'; $s.Arguments='{args_esc}'; $s.Save()"
+    )
+}
+
 pub(crate) fn shortcut(lnk: &Path, target: &Path, args: &str) -> Result<(), String> {
-    run("powershell", &["-NoProfile", "-Command", &format!("$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}'); $s.TargetPath='{}'; $s.Arguments='{args}'; $s.Save()", lnk.display(), target.display())])
+    let script = build_shortcut_script(lnk, target, args);
+    let encoded = encode_ps_command(&script);
+    run("powershell", &["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded])
+}
+
+/// Formats Unix epoch seconds into ISO-8601 UTC (`YYYY-MM-DDTHH:MM:SSZ`) without external dependencies (SEC-10).
+pub(crate) fn format_iso8601_utc(unix_secs: u64) -> String {
+    let days = (unix_secs / 86_400) as i64;
+    let rem = unix_secs % 86_400;
+    let (h, m, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let mo = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(mo <= 2);
+    format!("{year:04}-{mo:02}-{d:02}T{h:02}:{m:02}:{s:02}Z")
+}
+
+/// Redacts accidental secret tokens and collapses control chars for structured audit logging (SEC-10).
+fn sanitize_log_msg(msg: &str) -> String {
+    let single_line = msg.replace(['\r', '\n', '\0'], " ");
+    let mut out = Vec::new();
+    let mut redact_next = false;
+    for tok in single_line.split_whitespace() {
+        if redact_next {
+            out.push("[REDACTED]".to_string());
+            redact_next = false;
+            continue;
+        }
+        if tok.eq_ignore_ascii_case("bearer") {
+            out.push("Bearer".to_string());
+            redact_next = true;
+            continue;
+        }
+        if tok.starts_with("sk-ant-") || tok.starts_with("ghp_") || tok.starts_with("gho_") {
+            out.push("[REDACTED]".to_string());
+            continue;
+        }
+        out.push(tok.to_string());
+    }
+    out.join(" ")
+}
+
+/// Formats one structured audit log line (`[ISO-8601] pid=... sid=... msg=...`) (SEC-10).
+pub(crate) fn format_log_line(unix_secs: u64, pid: u32, sid: Option<&str>, msg: &str) -> String {
+    let ts = format_iso8601_utc(unix_secs);
+    let sid_val = sid.filter(|s| i18n::reg::valid_sid(s)).unwrap_or("current");
+    let clean = sanitize_log_msg(msg);
+    format!("[{ts}] pid={pid} sid={sid_val} msg={clean}")
 }
 
 pub(crate) fn log(s: &str) {
@@ -53,8 +148,18 @@ pub(crate) fn log(s: &str) {
     let _ = fs::create_dir_all(&d);
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(d.join("install.log")) {
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let _ = writeln!(f, "[{t}] {s}"); // shortcut: unix seconds, no date formatting; upgrade if the log gets read by humans a lot
+        let sid = env::var(i18n::reg::SID_ENV).ok();
+        let _ = writeln!(f, "{}", format_log_line(t, std::process::id(), sid.as_deref(), s));
     }
+    let low = s.to_ascii_lowercase();
+    let lvl = if low.contains("error") || low.contains("fail") || low.contains("ошибк") || low.contains("mismatch") {
+        "ERROR"
+    } else if low.contains("warn") || low.contains("предупрежд") {
+        "WARN"
+    } else {
+        "INFO"
+    };
+    i18n::error_log::log_event(lvl, "plugin-launcher", s);
 }
 
 /// Copies over an exe that was just killed: taskkill returns before Windows (or an antivirus scan) releases the file, so retry ~6 s.
@@ -81,13 +186,116 @@ pub(crate) fn reg_str(key: &str, name: &str) -> Option<String> {
 
 include!(concat!(env!("OUT_DIR"), "/payload.rs")); // PAYLOAD: the exes listed in payload.txt, embedded by build.rs
 
-/// Update without rebuilding the launcher: an exe in `payload\` next to this one (or two levels up, the cargo
-/// target\release layout) wins over the embedded copy. Trust level = the launcher exe's own folder. Two levels up only from
-/// target\release: from C:\Program Files\WinRust it would be C:\payload, which any user may create.
+/// Normalizes a Windows path for trust-root prefix comparison (SEC-03).
+fn norm_win_dir(p: &Path) -> String {
+    let raw = p.to_string_lossy();
+    let s = raw.trim().trim_matches('"');
+    let stripped = s.strip_prefix(r"\\?\").or_else(|| s.strip_prefix("//?/")).unwrap_or(s);
+    stripped.replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase()
+}
+
+/// True when `path` sits strictly inside `root` (at least one component below `root`).
+fn is_strictly_under(path_norm: &str, root_norm: &str) -> bool {
+    if root_norm.is_empty() || path_norm.len() <= root_norm.len() {
+        return false;
+    }
+    path_norm.starts_with(root_norm) && path_norm.as_bytes().get(root_norm.len()) == Some(&b'\\')
+}
+
+/// SEC-03: Pure-Rust policy rejecting user-writable payload override directories (e.g., `%USERPROFILE%\Downloads`,
+/// `%TEMP%`, `\Users\`, UNC shares, traversal `..`). Only admin-writable `%ProgramFiles%` / `%ProgramFiles(x86)%`
+/// subdirectories are accepted in release builds.
+pub(crate) fn is_trusted_payload_dir(
+    candidate: &Path,
+    program_files: &Path,
+    program_files_x86: Option<&Path>,
+    user_profile: Option<&Path>,
+    temp_dir: Option<&Path>,
+) -> bool {
+    let raw = candidate.to_string_lossy();
+    if raw.trim().is_empty()
+        || raw.starts_with(r"\\")
+        || raw.starts_with("//")
+        || raw.contains("..")
+    {
+        return false;
+    }
+    let cand = norm_win_dir(candidate);
+    // Explicitly block user-writable areas even if env overrides are unusual
+    if cand.contains(r"\users\")
+        || cand.contains(r"\downloads")
+        || cand.contains(r"\appdata\")
+        || cand.contains(r"\temp")
+        || cand.contains(r"\tmp")
+    {
+        return false;
+    }
+    for blocked in [user_profile, temp_dir].into_iter().flatten() {
+        let b = norm_win_dir(blocked);
+        if !b.is_empty() && (cand == b || is_strictly_under(&cand, &b)) {
+            return false;
+        }
+    }
+    let pf = norm_win_dir(program_files);
+    if is_strictly_under(&cand, &pf) {
+        return true;
+    }
+    if let Some(pf86) = program_files_x86 {
+        let p86 = norm_win_dir(pf86);
+        if is_strictly_under(&cand, &p86) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns true if `path` is an NTFS symlink/junction (`FILE_ATTRIBUTE_REPARSE_POINT`).
+fn is_reparse_point(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        fs::symlink_metadata(path).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+    }
+}
+
+/// Update without rebuilding the launcher: an exe in `payload\` next to this one wins over the embedded copy ONLY
+/// when the payload directory sits under an admin-writable Program Files root and is not a reparse point (SEC-03).
+/// When the installer is launched from a user-writable directory (such as `%USERPROFILE%\Downloads\`), external
+/// `payload\` overrides are rejected so a non-admin process cannot inject trojan binaries into an elevated install.
 pub(crate) fn disk_payload() -> Option<PathBuf> {
     let exe = env::current_exe().ok()?;
     let d = exe.parent()?;
-    [Some(d.join("payload")), d.ends_with(r"target\release").then(|| d.join(r"..\..\payload"))].into_iter().flatten().find(|p| p.is_dir())
+    let pf = program_files();
+    let pf86 = env::var_os("ProgramFiles(x86)").map(PathBuf::from);
+    let user_profile = env::var_os("USERPROFILE").map(PathBuf::from);
+    let temp_dir = env::var_os("TEMP").or_else(|| env::var_os("TMP")).map(PathBuf::from);
+    let candidates: [Option<PathBuf>; 2] = [
+        Some(d.join("payload")),
+        #[cfg(debug_assertions)]
+        d.ends_with(r"target\release").then(|| d.join(r"..\..\payload")),
+        #[cfg(not(debug_assertions))]
+        None,
+    ];
+    for cand in candidates.into_iter().flatten() {
+        if !cand.is_dir() {
+            continue;
+        }
+        if is_reparse_point(&cand) || is_reparse_point(d) {
+            log(&format!("SEC-03: rejected reparse-point payload directory {}", cand.display()));
+            continue;
+        }
+        if !is_trusted_payload_dir(&cand, &pf, pf86.as_deref(), user_profile.as_deref(), temp_dir.as_deref()) {
+            log(&format!("SEC-03: rejected untrusted user-writable payload directory {}", cand.display()));
+            continue;
+        }
+        return Some(cand);
+    }
+    None
 }
 
 /// Unpacks the `need`ed bundled plugins, runs `f` on them, deletes them. The folder is under Program Files (admin-only writable),
@@ -98,7 +306,7 @@ pub(crate) fn with_payload<T>(need: &[&str], f: impl FnOnce(&Path) -> Result<T, 
     let disk = disk_payload();
     let unpack = |n: &&str| -> Result<(), String> {
         let bytes = PAYLOAD.iter().find(|(m, _)| m == n).ok_or(tf!("нет {n} в сборке", "{n} is missing from the build", ja: "{n} がビルドに含まれていません", pt: "{n} não está na compilação", zh: "构建中缺少 {n}", es: "falta {n} en la compilación", de: "{n} fehlt im Build", fr: "{n} est absent de la compilation", tr: "Derlemede {n} eksik", tw: "組建中缺少 {n}"))?.1;
-        match disk.as_ref().map(|p| p.join(n)).filter(|p| p.is_file()) {
+        match disk.as_ref().map(|p| p.join(n)).filter(|p| p.is_file() && !is_reparse_point(p)) {
             Some(src) => {
                 log(&tf!("{n}: из {}", "{n}: from {}", ja: "{n}: {} から", pt: "{n}: de {}", zh: "{n}：来自 {}", es: "{n}: desde {}", de: "{n}: aus {}", fr: "{n} : depuis {}", tr: "{n}: buradan {}", tw: "{n}：來自 {}", src.display()));
                 fs::copy(src, d.join(n)).map(|_| ())
@@ -179,5 +387,93 @@ pub(crate) fn rollback() -> Result<String, String> {
         Ok(tf!("Все плагины удалены.{note}", "All plugins removed.{note}", ja: "すべてのプラグインを削除しました。{note}", pt: "Todos os plugins foram removidos.{note}", zh: "所有插件已移除。{note}", es: "Se quitaron todos los plugins.{note}", de: "Alle Plugins entfernt.{note}", fr: "Tous les composants ont été supprimés.{note}", tr: "Bütün pluginler yok edildi 💥.{note}", tw: "所有外掛程式已移除。{note}"))
     } else {
         Err(format!("{}{note}", errs.join("; ")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decode_b64_utf16le(b64: &str) -> String {
+        fn val(b: u8) -> Option<u8> {
+            match b {
+                b'A'..=b'Z' => Some(b - b'A'),
+                b'a'..=b'z' => Some(b - b'a' + 26),
+                b'0'..=b'9' => Some(b - b'0' + 52),
+                b'+' => Some(62),
+                b'/' => Some(63),
+                _ => None,
+            }
+        }
+        let mut bytes = Vec::new();
+        for chunk in b64.as_bytes().chunks(4) {
+            if chunk.len() < 4 {
+                break;
+            }
+            let a = val(chunk[0]).unwrap_or(0) as u32;
+            let b = val(chunk[1]).unwrap_or(0) as u32;
+            let c = val(chunk[2]).unwrap_or(0) as u32;
+            let d = val(chunk[3]).unwrap_or(0) as u32;
+            bytes.push(((a << 2) | (b >> 4)) as u8);
+            if chunk[2] != b'=' {
+                bytes.push((((b & 0x0F) << 4) | (c >> 2)) as u8);
+            }
+            if chunk[3] != b'=' {
+                bytes.push((((c & 0x03) << 6) | d) as u8);
+            }
+        }
+        let u16s: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        String::from_utf16_lossy(&u16s)
+    }
+
+    #[test]
+    fn sec03_disk_payload_rejects_user_writable_and_accepts_program_files() {
+        let pf = Path::new(r"C:\Program Files");
+        let pf86 = Path::new(r"C:\Program Files (x86)");
+        let user = Path::new(r"C:\Users\victim");
+        let tmp = Path::new(r"C:\Users\victim\AppData\Local\Temp");
+
+        // Trusted admin-only locations
+        assert!(is_trusted_payload_dir(Path::new(r"C:\Program Files\WinRust\payload"), pf, Some(pf86), Some(user), Some(tmp)));
+        assert!(is_trusted_payload_dir(Path::new(r"C:\Program Files (x86)\WinRust\payload"), pf, Some(pf86), Some(user), Some(tmp)));
+
+        // Untrusted user-writable / traversal / UNC locations MUST be rejected
+        assert!(!is_trusted_payload_dir(Path::new(r"C:\Users\victim\Downloads\payload"), pf, Some(pf86), Some(user), Some(tmp)));
+        assert!(!is_trusted_payload_dir(Path::new(r"C:\Users\victim\AppData\Local\Temp\payload"), pf, Some(pf86), Some(user), Some(tmp)));
+        assert!(!is_trusted_payload_dir(Path::new(r"C:\payload"), pf, Some(pf86), Some(user), Some(tmp)));
+        assert!(!is_trusted_payload_dir(Path::new(r"\\attacker\share\payload"), pf, Some(pf86), Some(user), Some(tmp)));
+        assert!(!is_trusted_payload_dir(Path::new(r"C:\Program Files\..\Users\victim\payload"), pf, Some(pf86), Some(user), Some(tmp)));
+        assert!(!is_trusted_payload_dir(Path::new(r"C:\Program Files"), pf, Some(pf86), Some(user), Some(tmp)));
+    }
+
+    #[test]
+    fn sec04_shortcut_escapes_quotes_and_encodes_utf16le_base64() {
+        let lnk = Path::new(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\O'Brien; $(calc).lnk");
+        let target = Path::new(r"C:\Program Files\WinRust\O'Tool\app.exe");
+        let args = "--mode 'safe'; Start-Process calc\r\n";
+        let script = build_shortcut_script(lnk, target, args);
+        assert!(script.contains("O''Brien; $(calc).lnk"));
+        assert!(script.contains("O''Tool\\app.exe"));
+        assert!(script.contains("--mode ''safe''; Start-Process calc"));
+        assert!(!script.contains('\r') && !script.contains('\n'));
+        let encoded = encode_ps_command(&script);
+        assert_eq!(decode_b64_utf16le(&encoded), script);
+    }
+
+    #[test]
+    fn sec10_structured_iso8601_log_formats_and_redacts_secrets() {
+        assert_eq!(format_iso8601_utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(format_iso8601_utc(1_765_819_430), "2025-12-15T17:23:50Z");
+        let line = format_log_line(
+            1_765_819_430,
+            4242,
+            Some("S-1-5-21-100-200-300-1001"),
+            "topbar installed\nBearer secret-token-value sk-ant-api03-leak",
+        );
+        assert!(line.starts_with("[2025-12-15T17:23:50Z] pid=4242 sid=S-1-5-21-100-200-300-1001 msg="));
+        assert!(!line.contains('\n'));
+        assert!(!line.contains("secret-token-value"));
+        assert!(!line.contains("sk-ant-api03-leak"));
+        assert!(line.contains("Bearer [REDACTED] [REDACTED]"));
     }
 }

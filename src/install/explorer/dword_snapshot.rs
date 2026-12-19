@@ -1,4 +1,4 @@
-//! Snapshot and restore the DWORDs changed by rust-explorer.
+//! Snapshot and restore the DWORDs changed by Arke + rs-desktop (`R4`).
 
 pub(crate) type Dword<'a> = (&'a str, &'a str);
 

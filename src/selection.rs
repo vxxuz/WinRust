@@ -1,5 +1,6 @@
 //! Default component selection for the installer window and `install all`.
 
+/// Preserved CLI/plugin ID for the `R4` shell replacement (`Arke + rs-desktop`; keeps CLI scripts & `should_warn_on_install` intact).
 pub(crate) const RUST_EXPLORER: &str = "rust-explorer";
 
 pub(crate) fn selected_by_default(name: &str, installed: bool) -> bool {

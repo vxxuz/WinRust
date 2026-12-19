@@ -4,11 +4,13 @@
 WinRust taskbar and tools. This is an opt-in alternative for wallpaper engines
 and desktop organisers that need Explorer's desktop window hierarchy.
 
-Setting `ReplaceExplorer=0` alone still starts the WinRust desktop over Explorer.
-The new `NativeDesktop` setting suppresses both its initial launch and its
+Setting `ReplaceExplorer=0` alone still starts the WinRust desktop (`rs-desktop.exe`, MIT OR Apache-2.0) over Explorer.
+The `NativeDesktop` setting suppresses both its initial launch and its
 watchdog restart, and prevents the overlay from ending Explorer or starting the
 replacement shell runtime. Desktop icons and context menus belong to Windows in
-this mode. WinRust's file manager and other installed tools remain available.
+this mode. The optional Arke file manager (`v0.13.2`, `AGPL-3.0-only` mere aggregate
+companion installed separately under `%ProgramFiles%\WinRust-Arke\`) and other
+installed WinRust tools remain available.
 
 ## Enable
 
@@ -45,8 +47,11 @@ Explorer's WorkerW and no WinRust desktop process; DeskGo's desktop rectangle
 also matched the negative origin of the virtual screen.
 
 This mode uses Explorer instead of implementing every third-party desktop API
-in rust-explorer. It does not repair rust-explorer's live-wallpaper hosting.
+in `rs-desktop.exe` (which replaced the legacy `rust-explorer` desktop host;
+file browsing is delegated to the separate optional Arke companion). It does
+not add live-wallpaper hosting to `rs-desktop.exe`.
 An IME candidate-window failure and Settings activation error were reported in
-the same session after a live shell hand-off. A clean sign-in and IME regression
-testing are still required; wallpaper recovery is not evidence that all shell
+the same session after a live shell hand-off. A clean sign-out / sign-in and IME
+regression testing are still required whenever toggling `NativeDesktop` or
+`ReplaceExplorer`; wallpaper recovery is not evidence that all shell
 experiences work. No IME preferences are changed by this patch.

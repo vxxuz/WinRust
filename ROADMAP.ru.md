@@ -8,6 +8,7 @@
 
 ### Следующее
 
+- **Укрепление MacDock `v3.1.0` и интеграция компаньона Arke** (*тесты, собрано, проверка в ВМ*): устранены зависания UI-потока `topbar.exe` (вынесенный `FramePacer`/`DwmFlush`, watchdog `hang` v2, кольцевой журнал `diag_trace`, лимит `MAX_EVENTS_PER_TICK=64`, фоновые воркеры `D3DCompile`/WGC/shell/WinRT/WMI, fallback `D3D_DRIVER_TYPE_WARP`, исправление BGRA в `gfx::solid_background`, fallback `Segoe MDL2 Assets` для Win10, немодальное подтверждение в `PowerFly`, прозрачные капсулы Liquid Glass по `CEO-DIR-2026-12-17-TRANSPARENT`). Плагин `plugins/rust-explorer` заменён на лёгкий `plugins/rs-desktop` (`MIT OR Apache-2.0`, хост рабочего стола) в паре с отдельным опциональным компаньоном **Koimsurai/Arke v0.13.2** (`AGPL-3.0-only`, *mere aggregate* — не вшит в `WinRust.exe`, проверка SHA-256 + Minisign, без подписи Authenticode, вне автообновления WinRust, чистый выход/вход при смене оболочки).
 - **topbar** (*собрано; на живой системе не запускалось*): размер **значков программ** отдельно от размера значков панели и **Dynamic Island** — капсула или «вырез» вверху экрана (Настройки панели → Динамический остров). Панель может прятаться только когда ей мешает окно, а прозрачность затемняет лишь фон, не значки и текст (из #465).
 
 ### v0.8.2

@@ -53,6 +53,11 @@ impl RegistryString {
             Self::OtherType => false,
         }
     }
+
+    /// True when `DelegateExecute` points to Arke's COM folder handler CLSID (`ADR-005`).
+    pub(crate) fn is_arke_com_delegate(&self) -> bool {
+        matches!(self, Self::Text(v) if v.trim().eq_ignore_ascii_case("{8F3B6C21-4E7A-4D2B-9C5E-A1D04F7E3340}"))
+    }
 }
 
 pub(crate) fn uses_executable(command: &str, executable: &str) -> bool {
@@ -114,6 +119,18 @@ mod tests {
         assert!(!uses_executable(&format!("other.exe \"{exe}\""), exe));
         assert!(!uses_executable(&format!("\"{exe}\".old \"%1\""), exe));
         assert!(uses_executable(r"C:\WinRust\rust-explorer.exe  %1", r"C:\WinRust\rust-explorer.exe"));
+    }
+
+    #[test]
+    fn matches_arke_executable_and_delegate_execute() {
+        let arke = r"C:\Program Files\WinRust-Arke\arke.exe";
+        assert!(uses_executable(&format!(" \"{arke}\" \"%1\""), arke));
+        assert!(uses_executable(&format!("\"{}\" \"%1\"", arke.to_uppercase()), arke));
+        assert!(!uses_executable(&format!("\"{arke}.bak\" \"%1\""), arke));
+        assert!(RegistryString::Text("{8F3B6C21-4E7A-4D2B-9C5E-A1D04F7E3340}".into()).is_arke_com_delegate());
+        assert!(RegistryString::Text("{8f3b6c21-4e7a-4d2b-9c5e-a1d04f7e3340}".into()).is_arke_com_delegate());
+        assert!(!RegistryString::Text("{3a1dc30d-1e33-4c77-8118-b6c6e6b71e2b}".into()).is_arke_com_delegate());
+        assert!(!RegistryString::Absent.is_arke_com_delegate());
     }
 
     #[test]

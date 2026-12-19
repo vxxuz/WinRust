@@ -4,6 +4,7 @@ mod watchdog;
 
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
+    winrust_common::error_log::log_info("reshell", &format!("startup args={:?}", a));
     let code = match a.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["saver", m @ ("on" | "off")] => saver::run(*m == "on"),
         ["hotkeys"] | [] => {

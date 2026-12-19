@@ -32,15 +32,30 @@ impl Target {
         Self::directory(args)
     }
 
-    pub fn launch(&self, executable: &Path, new_window: bool) -> bool {
+    /// Returns the `Arke v0.13.2`-compatible CLI arguments for launching `self` (never emits `--select`).
+    pub fn launch_args(&self, new_window: bool) -> Vec<&str> {
         let mut args = match self {
             Self::Default => vec![],
             Self::Directory(path) => vec![path.as_str()],
-            Self::Select(path) => vec!["--select", path.as_str()],
+            // Arke opens the parent directory and highlights a plain file path (`open_request.rs`),
+            // and also honors `--new-window`; `--select` is not a valid Arke flag.
+            Self::Select(path) => vec![path.as_str()],
         };
         if new_window {
             args.push("--new-window");
         }
+        args
+    }
+
+    pub fn launch(&self, executable: &Path, new_window: bool) -> bool {
+        if let Self::Select(path) = self
+            && !new_window
+            && let Some(json) = crate::arke_reveal_json(path)
+            && crate::spawn_arke_api(executable, &json)
+        {
+            return true;
+        }
+        let args = self.launch_args(new_window);
         crate::launch::executable_args(executable, &args)
     }
 }
@@ -64,5 +79,17 @@ mod tests {
         for address in ["shell:MyComputerFolder", "shell:ControlPanelFolder", "ms-settings:", "/factory,{1234} -Embedding"] {
             assert_eq!(Target::explorer_args(address), None);
         }
+    }
+
+    #[test]
+    fn arke_launch_args_never_emit_legacy_select_flag() {
+        let sel = Target::Select(r"C:\Windows\notepad.exe".into());
+        assert_eq!(sel.launch_args(false), vec![r"C:\Windows\notepad.exe"]);
+        assert_eq!(sel.launch_args(true), vec![r"C:\Windows\notepad.exe", "--new-window"]);
+        assert!(!sel.launch_args(false).contains(&"--select"));
+        assert!(!sel.launch_args(true).contains(&"--select"));
+        assert_eq!(Target::Default.launch_args(false), Vec::<&str>::new());
+        assert_eq!(Target::Default.launch_args(true), vec!["--new-window"]);
+        assert_eq!(Target::Directory(r"D:\Work".into()).launch_args(true), vec![r"D:\Work", "--new-window"]);
     }
 }

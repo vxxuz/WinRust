@@ -1,4 +1,4 @@
-//! The wallpaper as the BMP the rust-explorer desktop paints (%LOCALAPPDATA%\rs-shell\wallpaper.bmp). rs-shell makes it at
+//! The wallpaper as the BMP the rs-desktop desktop paints (%LOCALAPPDATA%\rs-shell\wallpaper.bmp). rs-shell makes it at
 //! sign-in; the desktop makes it again when the wallpaper changes while it runs (#188).
 use std::{path::{Path, PathBuf}, ptr, time::SystemTime};
 

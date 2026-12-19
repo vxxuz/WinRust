@@ -100,8 +100,8 @@ const PLUGINS: &[Plugin] = &[
     },
     Plugin {
         name: "topbar",
-        desc: Tr("Нижняя панель в стиле Windows 11 вместо панели задач: окна, часы, меню. Стандартная панель скрывается. Вместе с ней ставятся хоткеи рабочих столов (Win+1/2/3, Win+`).", "A Windows 11-style bottom bar instead of the taskbar: windows, clock, menus. The stock taskbar is hidden. Desktop hotkeys (Win+1/2/3, Win+`) are installed with it.", "タスクバーの代わりに Windows 11 風の下部バー: ウィンドウ、時計、メニュー。標準のタスクバーは非表示になります。デスクトップのホットキー (Win+1/2/3、Win+`) も一緒にインストールされます。", "Uma barra inferior no estilo do Windows 11 no lugar da barra de tarefas: janelas, relógio, menus. A barra de tarefas padrão fica oculta. Os atalhos da área de trabalho (Win+1/2/3, Win+`) são instalados junto.", "取代任务栏的 Windows 11 风格底部栏：窗口、时钟、菜单。系统任务栏被隐藏。同时装上桌面快捷键（Win+1/2/3、Win+`）。"),
-        warn: Tr("Панель задач Windows будет СКРЫТА и заменена панелью внизу экрана. Удаление плагина возвращает её.", "The Windows taskbar will be HIDDEN and replaced by a bar at the bottom of the screen. Uninstalling the plugin brings it back.", "Windows のタスクバーは非表示になり、画面下部のバーに置き換わります。プラグインをアンインストールすると元に戻ります。", "A barra de tarefas do Windows será OCULTADA e substituída por uma barra na parte inferior da tela. Desinstalar o plugin a traz de volta.", "Windows 任务栏将被隐藏，由屏幕底部的一条栏取而代之。卸载这个插件就会恢复。"),
+        desc: Tr("Док Liquid Glass и строка меню в стиле macOS вместо панели задач Windows. Стандартная панель скрывается и возвращается при удалении. Вместе ставятся хоткеи рабочих столов (Win+1/2/3, Win+`); при активном rust-search Spotlight автоматически использует Ctrl+Alt+Space.", "macOS-style Liquid Glass Dock & Menu Bar replacing the Windows taskbar. The stock taskbar is hidden and restored on uninstall. Desktop hotkeys (Win+1/2/3, Win+`) are installed with it; Spotlight switches to Ctrl+Alt+Space automatically when rust-search is active.", "Windows タスクバーを置き換える macOS 風 Liquid Glass ドック＆メニューバー。標準のタスクバーは非表示になり、アンインストールで復元されます。デスクトップのホットキー (Win+1/2/3、Win+`) も導入され、rust-search 有効時は Spotlight が自動的に Ctrl+Alt+Space に切り替わります。", "Dock Liquid Glass e Barra de Menus estilo macOS no lugar da barra de tarefas do Windows. A barra padrão fica oculta e volta ao desinstalar. Atalhos de área de trabalho (Win+1/2/3, Win+`) vêm junto; com rust-search ativo, o Spotlight muda automaticamente para Ctrl+Alt+Space.", "取代 Windows 任务栏的 macOS 风格 Liquid Glass 程序坞与菜单栏。系统任务栏将被隐藏，卸载时自动恢复。同时安装桌面快捷键（Win+1/2/3、Win+`）；启用 rust-search 时，Spotlight 会自动切换为 Ctrl+Alt+Space。"),
+        warn: Tr("Панель задач Windows будет СКРЫТА и заменена на MacDock (док Liquid Glass + строка меню macOS). Хоткеи рабочих столов (Win+1/2/3, Win+`) ставятся вместе.\n\nНастройка горячих клавиш: при активном rust-search (Alt+Space) Spotlight в MacDock автоматически переключается на Ctrl+Alt+Space.\n\nОткат и защита: удаление topbar или запуск topbar.exe --restore немедленно возвращает стандартную панель задач; сторожевой процесс ReShell восстановит её при сбое.", "The Windows taskbar will be HIDDEN and replaced by MacDock (Liquid Glass Dock + macOS Menu Bar). Desktop hotkeys (Win+1/2/3, Win+`) are installed with it.\n\nHotkey adjustment: Because rust-search uses Alt+Space, MacDock Spotlight automatically switches to Ctrl+Alt+Space when rust-search is active.\n\nRollback & Watchdog: Uninstalling topbar or running topbar.exe --restore immediately brings the stock Windows taskbar back. ReShell watchdog restores the taskbar automatically if MacDock exits unexpectedly.", "Windows のタスクバーは非表示になり、MacDock (Liquid Glass ドック + macOS メニューバー) に置き換わります。デスクトップのホットキー (Win+1/2/3、Win+`) も同時に導入されます。\n\nホットキー調整: rust-search (Alt+Space) が有効な場合、MacDock Spotlight は競合回避のため自動的に Ctrl+Alt+Space に切り替わります。\n\nロールバックと監視: topbar のアンインストールまたは topbar.exe --restore で標準タスクバーが即座に復元され、異常終了時も ReShell ウォッチドッグが自動復旧します。", "A barra de tarefas do Windows será OCULTADA e substituída pelo MacDock (Dock Liquid Glass + Barra de Menus macOS). Atalhos de área de trabalho (Win+1/2/3, Win+`) são instalados junto.\n\nAjuste de atalho: com o rust-search ativo em Alt+Space, o Spotlight do MacDock muda automaticamente para Ctrl+Alt+Space sem conflitos.\n\nRollback e Watchdog: desinstalar o topbar ou executar topbar.exe --restore restaura a barra original na hora; o watchdog ReShell também recupera automaticamente em caso de falha.", "Windows 任务栏将被隐藏，并替换为 MacDock（Liquid Glass 程序坞 + macOS 菜单栏）。同时安装桌面快捷键（Win+1/2/3、Win+`）。\n\n快捷键协调：启用 rust-search（Alt+Space）时，MacDock Spotlight 会自动切换至 Ctrl+Alt+Space 以避免冲突。\n\n回滚与守护：卸载 topbar 或运行 topbar.exe --restore 可立即恢复系统任务栏；若 MacDock 意外退出，ReShell 守护进程会自动恢复。"),
         installed: || bar_dir().join("topbar.exe").is_file(),
         actions: Some((bar_install, bar_uninstall)),
         settings: true,
@@ -110,8 +110,20 @@ const PLUGINS: &[Plugin] = &[
     },
     Plugin {
         name: RUST_EXPLORER,
-        desc: Tr("Файловый менеджер на Rust вместо Проводника: папки и диски открываются в нём (Win+E тоже), рабочий стол рисует он сам. Обычный explorer.exe как оболочка ОТКЛЮЧАЕТСЯ. Нужен topbar.", "A Rust file manager instead of Explorer: folders and drives open in it (Win+E too), and it draws the desktop itself. The regular explorer.exe as the shell is DISABLED. Requires topbar.", "エクスプローラーの代わりの Rust 製ファイル マネージャー: フォルダーとドライブはこちらで開き (Win+E も)、デスクトップも自分で描画します。シェルとしての通常の explorer.exe は無効になります。topbar が必要です。", "Um gerenciador de arquivos em Rust no lugar do Explorer: pastas e unidades abrem nele (Win+E também) e ele desenha a área de trabalho. O explorer.exe comum como shell é DESATIVADO. Requer a topbar.", "取代资源管理器的 Rust 文件管理器：文件夹和驱动器（包括 Win+E）都在它里面打开，桌面也由它绘制。作为外壳的常规 explorer.exe 会被停用。需要 topbar。"),
-        warn: Tr("ОБЫЧНЫЙ Explorer будет ОТКЛЮЧЁН: после установки панель задач, рабочий стол и окна папок дают topbar и rust-explorer. Сначала установите topbar, без него не будет панели. Ещё для экономии RAM отключается служба InventorySvc, DoSvc ставится вручную, службы svchost объединяются (полностью после перезагрузки); удаление плагина вернёт их. Если что-то пойдёт не так: Ctrl+Alt+Del, Диспетчер задач, Запустить новую задачу, explorer.exe; затем удалите плагин.", "The REGULAR Explorer will be DISABLED: after install, topbar and rust-explorer provide the taskbar, the desktop and folder windows. Install topbar first, without it there will be no bar. To save RAM the InventorySvc service is also disabled, DoSvc is set to manual, and svchost services are merged (fully after a reboot); uninstalling the plugin restores them. If something goes wrong: Ctrl+Alt+Del, Task Manager, Run new task, explorer.exe; then uninstall the plugin.", "通常のエクスプローラーが無効になります: インストール後は topbar と rust-explorer がタスクバー、デスクトップ、フォルダー ウィンドウを提供します。先に topbar をインストールしてください。ないとバーが表示されません。メモリ節約のため、サービス InventorySvc も無効になり、DoSvc は手動に設定され、svchost のサービスは統合されます (完全に反映されるのは再起動後)。プラグインをアンインストールすると元に戻ります。問題が起きたら: Ctrl+Alt+Del、タスク マネージャー、新しいタスクの実行、explorer.exe の順に操作し、その後プラグインをアンインストールしてください。", "O Explorer COMUM será DESATIVADO: depois da instalação, a topbar e o rust-explorer fornecem a barra de tarefas, a área de trabalho e as janelas de pastas. Instale a topbar primeiro; sem ela não haverá barra. Para economizar RAM, o serviço InventorySvc também é desativado, o DoSvc passa para manual e os serviços do svchost são unidos (totalmente após reiniciar); desinstalar o plugin os restaura. Se algo der errado: Ctrl+Alt+Del, Gerenciador de Tarefas, Executar nova tarefa, explorer.exe; depois desinstale o plugin.", "常规资源管理器将被停用：安装后，任务栏、桌面和文件夹窗口都由 topbar 和 rust-explorer 提供。请先安装 topbar，没有它就没有任务栏。为了省内存，还会停用 InventorySvc 服务，把 DoSvc 设为手动，并合并 svchost 服务（重启后完全生效）；卸载插件会把它们恢复。如果出了问题：按 Ctrl+Alt+Del，打开任务管理器，运行新任务，输入 explorer.exe；然后卸载这个插件。"),
+        desc: Tr(
+            "Оболочка и файлы Arke. Заменяет Проводник на Koimsurai/Arke (AGPL-3.0-only) и rs-desktop.exe для рабочего стола. Отключает explorer.exe как оболочку; нужны topbar и выход/вход.",
+            "Arke shell & files. Replaces Explorer with Koimsurai/Arke (AGPL-3.0-only) + rs-desktop.exe for the desktop. Disables explorer.exe shell; requires topbar & sign out/in.",
+            "Arke シェル＆ファイル。エクスプローラーを Koimsurai/Arke (AGPL-3.0-only) とデスクトップ用 rs-desktop.exe に置き換えます。explorer.exe シェルは無効になり、topbar とサインアウト/再サインインが必要です。",
+            "Shell e arquivos Arke. Substitui o Explorer por Koimsurai/Arke (AGPL-3.0-only) + rs-desktop.exe para a área de trabalho. Desativa o shell explorer.exe; requer topbar e sair/entrar.",
+            "Arke 外壳与文件。用 Koimsurai/Arke（AGPL-3.0-only）和用于桌面的 rs-desktop.exe 取代资源管理器。停用 explorer.exe 外壳；需要 topbar 且需注销并重新登录。"
+        ),
+        warn: Tr(
+            "Проводник Windows будет ОТКЛЮЧЁН как оболочка. Koimsurai/Arke v0.13.2 отвечает за папки, Win+E и Корзину; rs-desktop.exe (MIT OR Apache-2.0) рисует обои, значки рабочего стола, Alt+F4 и --settings. Нужен topbar.\n\nВыйдите из системы и войдите снова после изменения ReplaceExplorer или NativeDesktop, чтобы избежать проблем с IME и Параметрами Windows.\n\nЛицензия и безопасность: Arke распространяется под AGPL-3.0-only (отдельно от MIT OR Apache-2.0 в WinRust). Загружается только с github.com/Koimsurai/Arke/releases (или проверенного локального комплекта) с проверкой SHA-256 + .minisig. Файл без подписи Authenticode (может появиться SmartScreen). Не используйте arke-explorer.com и github.com/arke-file-explorer.\n\nСистема и восстановление: отключает InventorySvc, переводит DoSvc в ручной режим и объединяет svchost (возвращается при удалении). При необходимости: Ctrl+Alt+Del > Диспетчер задач > Запустить новую задачу > explorer.exe, затем удалите плагин.",
+            "Windows Explorer is DISABLED as the shell. Koimsurai/Arke v0.13.2 handles folders, Win+E, and Recycle Bin; rs-desktop.exe (MIT OR Apache-2.0) draws wallpaper, desktop icons, Alt+F4, and --settings. Requires topbar.\n\nSign out and sign back in after changing ReplaceExplorer or NativeDesktop to avoid IME or Windows Settings issues.\n\nLicense & security: Arke is AGPL-3.0-only (separate from WinRust's MIT OR Apache-2.0). Fetched only from github.com/Koimsurai/Arke/releases (or verified companion) via SHA-256 + .minisig. Binary is unsigned (SmartScreen may appear). Never use arke-explorer.com or github.com/arke-file-explorer.\n\nSystem & recovery: Sets InventorySvc disabled, DoSvc manual, and merges svchost (reverted on uninstall). If needed: Ctrl+Alt+Del > Task Manager > Run new task > explorer.exe, then uninstall.",
+            "Windows エクスプローラーはシェルとして無効になります。Koimsurai/Arke v0.13.2 がフォルダー、Win+E、ごみ箱を担当し、rs-desktop.exe (MIT OR Apache-2.0) が壁紙、デスクトップ アイコン、Alt+F4、--settings を描画します。topbar が必要です。\n\nIME や Windows 設定の不具合を防ぐため、ReplaceExplorer または NativeDesktop の変更後はサインアウトして再サインインしてください。\n\nライセンスと安全性: Arke は AGPL-3.0-only (WinRust の MIT OR Apache-2.0 とは別個) です。github.com/Koimsurai/Arke/releases (または検証済みコンパニオン) のみから取得し、SHA-256 + .minisig を検証します。Authenticode 未署名のため SmartScreen が表示される場合があります。arke-explorer.com や github.com/arke-file-explorer は使用しないでください。\n\nシステムと復旧: InventorySvc を無効、DoSvc を手動にし、svchost を統合します (アンインストールで復元)。必要時: Ctrl+Alt+Del > タスク マネージャー > 新しいタスクの実行 > explorer.exe の後にアンインストールしてください。",
+            "O Windows Explorer será DESATIVADO como shell. O Koimsurai/Arke v0.13.2 gerencia pastas, Win+E e Lixeira; o rs-desktop.exe (MIT OR Apache-2.0) desenha o papel de parede, ícones da área de trabalho, Alt+F4 e --settings. Requer topbar.\n\nSaia e entre novamente na sessão após alterar ReplaceExplorer ou NativeDesktop para evitar problemas de IME ou Configurações do Windows.\n\nLicença e segurança: Arke é AGPL-3.0-only (separado de MIT OR Apache-2.0 do WinRust). Obtido apenas de github.com/Koimsurai/Arke/releases (ou pacote verificado) com SHA-256 + .minisig. O binário não possui assinatura Authenticode (o SmartScreen pode aparecer). Nunca use arke-explorer.com ou github.com/arke-file-explorer.\n\nSistema e recuperação: desativa InventorySvc, coloca DoSvc em manual e mescla svchost (revertido ao desinstalar). Se precisar: Ctrl+Alt+Del > Gerenciador de Tarefas > Executar nova tarefa > explorer.exe e depois desinstale.",
+            "Windows 资源管理器将作为外壳被停用。Koimsurai/Arke v0.13.2 负责文件夹、Win+E 和回收站；rs-desktop.exe（MIT OR Apache-2.0）负责绘制壁纸、桌面图标、Alt+F4 与 --settings。需要 topbar。\n\n更改 ReplaceExplorer 或 NativeDesktop 后请注销并重新登录，以避免输入法（IME）或 Windows 设置异常。\n\n许可与安全：Arke 采用 AGPL-3.0-only（独立于 WinRust 的 MIT OR Apache-2.0）。仅从 github.com/Koimsurai/Arke/releases（或经验证的离线包）获取并校验 SHA-256 + .minisig。官方二进制未进行 Authenticode 签名（可能弹出 SmartScreen）。切勿使用 arke-explorer.com 或 github.com/arke-file-explorer。\n\n系统与恢复：将 InventorySvc 设为禁用、DoSvc 设为手动并合并 svchost（卸载时还原）。需要时请按 Ctrl+Alt+Del > 任务管理器 > 运行新任务 > explorer.exe，然后卸载插件。"
+        ),
         installed: rx_installed,
         actions: Some((rx_install, rx_uninstall)),
         settings: false,
@@ -150,9 +162,21 @@ const PLUGINS: &[Plugin] = &[
     },
     Plugin {
         name: "rust-explorer-app",
-        desc: Tr("Только файловый менеджер rust-explorer: ярлык «WinRust Explorer» в меню Пуск рядом с обычной панелью задач Windows. Проводник не заменяется, topbar не нужен.", "Just the rust-explorer file manager: a 'WinRust Explorer' Start menu shortcut next to the regular Windows taskbar. Explorer is not replaced, topbar is not needed.", "ファイル マネージャー rust-explorer のみ: 通常の Windows タスク バーと一緒に使える「WinRust Explorer」のスタート メニュー ショートカットです。エクスプローラーは置き換えず、topbar も不要です。", "Só o gerenciador de arquivos rust-explorer: um atalho 'WinRust Explorer' no menu Iniciar, ao lado da barra de tarefas normal do Windows. O Explorer não é substituído e o topbar não é necessário.", "仅安装 rust-explorer 文件管理器：在开始菜单中添加「WinRust Explorer」快捷方式，与常规 Windows 任务栏一起使用。不替换资源管理器，也不需要 topbar。"),
-        warn: Tr("Ничего системного не меняется: файл в Program Files и ярлык в меню Пуск.", "Nothing in the system changes: a file in Program Files and a Start menu shortcut.", "システムは何も変更しません: Program Files のファイルとスタート メニューのショートカットだけです。", "Nada no sistema muda: um arquivo em Arquivos de Programas e um atalho no menu Iniciar.", "不更改任何系统设置：仅在 Program Files 中放置文件并添加开始菜单快捷方式。"),
-        installed: || files_dir().join(FILES_EXE).is_file(),
+        desc: Tr(
+            "Файловый менеджер Arke. Отдельный Koimsurai/Arke v0.13.2 (AGPL-3.0-only) с ярлыком «Arke» в меню Пуск рядом с панелью задач Windows. Проводник остаётся; topbar не нужен.",
+            "Arke file manager. Standalone Koimsurai/Arke v0.13.2 (AGPL-3.0-only) with an 'Arke' Start menu shortcut beside the Windows taskbar. Keeps Explorer; no topbar needed.",
+            "Arke ファイル マネージャー。通常の Windows タスクバーと併用できる単体版 Koimsurai/Arke v0.13.2 (AGPL-3.0-only) で、スタート メニューに「Arke」を作成します。エクスプローラーは保持され、topbar は不要です。",
+            "Gerenciador de arquivos Arke. Koimsurai/Arke v0.13.2 independente (AGPL-3.0-only) com atalho 'Arke' no menu Iniciar ao lado da barra de tarefas do Windows. Mantém o Explorer; sem topbar.",
+            "Arke 文件管理器。独立版 Koimsurai/Arke v0.13.2（AGPL-3.0-only），在开始菜单添加「Arke」快捷方式，与 Windows 任务栏共存。保留资源管理器；无需 topbar。"
+        ),
+        warn: Tr(
+            "Устанавливает Koimsurai/Arke v0.13.2 как отдельный файловый менеджер в %ProgramFiles%\\WinRust-Arke\\arke.exe с ярлыком «Arke» в меню Пуск. Проводник Windows, панель задач и привязки папок не меняются. topbar не требуется.\n\nЛицензия и источник: Arke распространяется под AGPL-3.0-only (отдельно от MIT OR Apache-2.0 в WinRust). Официальный источник: github.com/Koimsurai/Arke/releases (или проверенный локальный комплект).\n\nПроверка и SmartScreen: WinRust проверяет SHA-256 + .minisig (Ed25519 / BLAKE2b-512) перед установкой. Официальный файл без подписи Authenticode; при первом запуске может появиться Windows SmartScreen. Избегайте поддельных сайтов: arke-explorer.com, github.com/arke-file-explorer.",
+            "Installs Koimsurai/Arke v0.13.2 as a standalone file manager in %ProgramFiles%\\WinRust-Arke\\arke.exe with an 'Arke' Start menu shortcut. Windows Explorer, the taskbar, and folder defaults stay unchanged. No topbar is needed.\n\nLicense & source: Arke is AGPL-3.0-only (separate from WinRust's MIT OR Apache-2.0). Official source: github.com/Koimsurai/Arke/releases (or verified companion).\n\nVerification & SmartScreen: WinRust verifies SHA-256 + .minisig (Ed25519 / BLAKE2b-512) before install. The official binary is unsigned (no Authenticode); Windows SmartScreen may appear on first run. Avoid fake sites: arke-explorer.com, github.com/arke-file-explorer.",
+            "Koimsurai/Arke v0.13.2 を単体ファイル マネージャーとして %ProgramFiles%\\WinRust-Arke\\arke.exe に導入し、スタート メニューに「Arke」ショートカットを作成します。Windows エクスプローラー、タスクバー、フォルダー既定設定は変更されません。topbar も不要です。\n\nライセンスと配布元: Arke は AGPL-3.0-only (WinRust の MIT OR Apache-2.0 とは別個) です。公式配布元: github.com/Koimsurai/Arke/releases (または検証済みコンパニオン)。\n\n検証と SmartScreen: WinRust はインストール前に SHA-256 + .minisig (Ed25519 / BLAKE2b-512) を検証します。公式バイナリは Authenticode 未署名のため初回起動時に Windows SmartScreen が表示される場合があります。偽サイト arke-explorer.com や github.com/arke-file-explorer を避けてください。",
+            "Instala o Koimsurai/Arke v0.13.2 como gerenciador de arquivos independente em %ProgramFiles%\\WinRust-Arke\\arke.exe com atalho 'Arke' no menu Iniciar. O Windows Explorer, a barra de tarefas e as associações de pastas permanecem inalterados. Não requer topbar.\n\nLicença e origem: Arke é AGPL-3.0-only (separado de MIT OR Apache-2.0 do WinRust). Fonte oficial: github.com/Koimsurai/Arke/releases (ou pacote verificado).\n\nVerificação e SmartScreen: o WinRust valida SHA-256 + .minisig (Ed25519 / BLAKE2b-512) antes de instalar. O binário oficial não tem assinatura Authenticode; o Windows SmartScreen pode aparecer na primeira execução. Evite sites falsos: arke-explorer.com, github.com/arke-file-explorer.",
+            "将 Koimsurai/Arke v0.13.2 作为独立文件管理器安装到 %ProgramFiles%\\WinRust-Arke\\arke.exe，并在开始菜单创建「Arke」快捷方式。Windows 资源管理器、任务栏与文件夹默认关联保持不变，不需要 topbar。\n\n许可与来源：Arke 采用 AGPL-3.0-only（独立于 WinRust 的 MIT OR Apache-2.0）。官方来源：github.com/Koimsurai/Arke/releases（或经验证的离线包）。\n\n校验与 SmartScreen：WinRust 在安装前会校验 SHA-256 + .minisig（Ed25519 / BLAKE2b-512）。官方二进制未进行 Authenticode 签名，首次运行时可能弹出 Windows SmartScreen。切勿访问假冒站点：arke-explorer.com、github.com/arke-file-explorer。"
+        ),
+        installed: files_installed,
         actions: Some((files_install, files_uninstall)),
         settings: false,
         bulk: false, // an extra: never part of "express" or "install everything"
@@ -205,7 +229,31 @@ thread_local! { static SETTINGS: Cell<Option<usize>> = const { Cell::new(None) }
 thread_local! { static HOVER: Cell<Option<usize>> = const { Cell::new(None) }; }
 
 fn main() {
-    let args: Vec<String> = env::args().skip(1).collect();
+    winrust_common::error_log::log_info("plugin-launcher", &format!("startup version=v{}", env!("CARGO_PKG_VERSION")));
+    let mut args: Vec<String> = Vec::new();
+    let mut ui_preview: Option<String> = None;
+    let mut it = env::args().skip(1).peekable();
+    while let Some(a) = it.next() {
+        if let Some(dir) = a.strip_prefix("--arke-bundle=") {
+            if !dir.trim().is_empty() {
+                set_companion_bundle_dir(Some(PathBuf::from(dir.trim())));
+            }
+        } else if a == "--arke-bundle" {
+            if let Some(dir) = it.next().filter(|d| !d.trim().is_empty()) {
+                set_companion_bundle_dir(Some(PathBuf::from(dir.trim())));
+            }
+        } else if let Some(mode) = a.strip_prefix("--ui-preview=") {
+            if !mode.trim().is_empty() {
+                ui_preview = Some(mode.trim().to_string());
+            }
+        } else if a == "--ui-preview" {
+            if let Some(mode) = it.next().filter(|m| !m.trim().is_empty()) {
+                ui_preview = Some(mode.trim().to_string());
+            }
+        } else {
+            args.push(a);
+        }
+    }
     if !args.is_empty() {
         std::process::exit(cli(&args));
     }
@@ -224,13 +272,18 @@ fn main() {
         let mut r = RECT { left: 0, top: 0, right: (WIN_W * s) as i32, bottom: (WIN_H * s) as i32 };
         AdjustWindowRect(&mut r, style, 0);
         let title = wide("WinRust");
-        let hwnd = CreateWindowExW(0, cls.as_ptr(), title.as_ptr(), style | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, null_mut(), null_mut(), hi, null());
-        let h = hwnd as isize;
-        thread::spawn(move || {
-            if update::look_for_update().is_some() {
-                InvalidateRect(h as HWND, null(), 0);
-            }
-        });
+        let (wx, wy) = if ui_preview.is_some() { (120, 80) } else { (CW_USEDEFAULT, CW_USEDEFAULT) };
+        let hwnd = CreateWindowExW(0, cls.as_ptr(), title.as_ptr(), style | WS_VISIBLE, wx, wy, r.right - r.left, r.bottom - r.top, null_mut(), null_mut(), hi, null());
+        if let Some(ref mode) = ui_preview {
+            ui::apply_ui_preview_state(hwnd, mode);
+        } else {
+            let h = hwnd as isize;
+            thread::spawn(move || {
+                if update::look_for_update().is_some() {
+                    InvalidateRect(h as HWND, null(), 0);
+                }
+            });
+        }
         DwmSetWindowAttribute(hwnd, 20, &1i32 as *const i32 as *const _, 4); // dark title bar
         DwmSetWindowAttribute(hwnd, 35, &ui::HEAD as *const u32 as *const _, 4); // caption colour = the header's (Win11; ignored on Win10)
         let mut m: MSG = zeroed();

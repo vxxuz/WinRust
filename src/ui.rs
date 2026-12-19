@@ -1,7 +1,7 @@
 //! The window: drawing (GDI+ shapes, GDI text), layout, dialogs and the message loop handler.
 use crate::*;
 
-// ---------- drawing ----------
+// Drawing helpers
 //
 // One back buffer per paint: GDI+ for the anti-aliased shapes, then GDI (ClearType) for text on top.
 
@@ -133,7 +133,7 @@ pub(crate) const ID_CANCEL: usize = 3;
 pub(crate) const ID_SWITCH: usize = 4;
 pub(crate) const ID_GEAR: usize = 5;
 pub(crate) const ID_LANG: usize = 6;
-pub(crate) const ID_SHELL: usize = 7; // settings panel: replace Explorer with rust-explorer
+pub(crate) const ID_SHELL: usize = 7; // settings panel: replace Explorer with Arke + rs-desktop
 pub(crate) const ID_ALL: usize = 8; // "select all / none" on the custom page
 pub(crate) const ID_UPDATE: usize = 9; // "update available" link at the bottom of the step list
 const ID_BACK: usize = 10;
@@ -141,6 +141,14 @@ const ID_EXPRESS: usize = 11;
 const ID_CUSTOM: usize = 12;
 const ID_TRY: usize = 13; // "try without installing" on the first page, nothing installed yet
 const ID_SAFE: usize = 14;
+pub(crate) const ID_OPEN_MACDOCK: usize = 15; // settings panel: launches topbar.exe --settings
+const ID_ARKE_CTA1: usize = 20;
+const ID_ARKE_CTA2: usize = 21;
+const ID_ARKE_CTA3: usize = 22;
+const ID_ARKE_OPEN_DIAG: usize = 23;
+const ID_BANNER_RETRY: usize = 24;
+const ID_BANNER_LOG: usize = 25;
+const ID_BANNER_DISMISS: usize = 26;
 const MODE_CARDS: [usize; 3] = [ID_EXPRESS, ID_CUSTOM, ID_SAFE];
 pub(crate) const ID_CHECK: usize = 100; // + plugin index: the whole row toggles it
 pub(crate) const STARTING: usize = usize::MAX - 1; // JOB before apply() picks its first step
@@ -148,16 +156,127 @@ pub(crate) const STARTING: usize = usize::MAX - 1; // JOB before apply() picks i
 pub(crate) const HEAD: u32 = rgb(16, 16, 16); // header and title bar
 const SIDE: u32 = rgb(24, 24, 24); // the step list
 const ON_ACCENT: u32 = rgb(12, 12, 12); // text and ticks on the accent colour
+const DIM_AA: u32 = rgb(140, 140, 140); // #8C8C8C: WCAG AA on #181818 (5.28:1), #202020 (4.85:1), #343434
+const SUB_INNER: u32 = rgb(168, 168, 168); // #A8A8A8: WCAG AA on #383838 settings switch group (4.93:1)
+// v3.1.0 Arke installer & WCAG 2.2 AA additive palette (`M-D5`–`M-D7`, `ADV-01`, `ADV-04`)
+const BAD_TEXT_PANEL: u32 = rgb(255, 105, 97); // #FF6961: 5.23:1 on #282828, 4.95:1 on #2C2C2C
+const DANGER_HC: u32 = rgb(217, 43, 34); // #D92B22: 4.86:1 with #FFFFFF (`ADV-01`)
+const DANGER_HC_HOVER: u32 = rgb(184, 31, 24); // #B81F18: 6.47:1 with #FFFFFF (`ADV-01`, no white lerp)
+const ARKE_BADGE_BG: u32 = rgb(53, 38, 16); // #352610
+const ARKE_BADGE_BORDER: u32 = rgb(176, 122, 40); // #B07A28
+const ARKE_BADGE_INK: u32 = rgb(255, 214, 138); // #FFD68A (10.61:1 on #352610)
+const ARKE_WARN_BG: u32 = rgb(54, 46, 18); // #362E12
+const ARKE_WARN_BORDER: u32 = rgb(181, 149, 26); // #B5951A
+const ARKE_WARN_INK: u32 = rgb(255, 214, 10); // #FFD60A
+const ARKE_INFO_BG: u32 = rgb(24, 43, 61); // #182B3D
+const ARKE_INFO_BORDER: u32 = rgb(74, 143, 209); // #4A8FD1
+const ARKE_INFO_INK: u32 = rgb(138, 196, 255); // #8AC4FF
+const ARKE_ERR_BG: u32 = rgb(56, 30, 33); // #381E21
+const ARKE_ERR_BORDER: u32 = rgb(212, 85, 85); // #D45555
+const ARKE_ERR_INK: u32 = rgb(255, 180, 174); // #FFB4AE
+const ARKE_OK_BG: u32 = rgb(22, 51, 32); // #163320
+const ARKE_OK_BORDER: u32 = rgb(59, 168, 98); // #3BA862
+const ARKE_OK_INK: u32 = rgb(139, 245, 168); // #8BF5A8
+const FOCUS_RING: u32 = rgb(138, 196, 255); // #8AC4FF: 2.0 DIP keyboard focus ring (`SC 2.4.13`)
+const ARKE_LICENSE_BADGE_TEXT: &str = "AGPL-3.0-only";
+const ARKE_LICENSE_BADGE_FONT_DIP: f32 = 10.0; // `ADV-04` canonical font size
+const WM_ARKE_PROBE: u32 = WM_APP + 10;
+const WM_ARKE_BROWSE_DONE: u32 = WM_APP + 11;
+
+// Non-blocking companion probe cache (`ADR-001`): 0 = online/unprobed, 1 = verified, 2 = missing payload
+static ARKE_PROBE_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static ARKE_PROBE_STARTED: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ArkeConfirmMode {
+    None,
+    AppR3,
+    ShellR4,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ArkeDialogKind {
+    GpuFallback,
+    IntegrityError,
+    OfflineMissing,
+}
 
 thread_local! {
     static PAGE: Cell<u8> = const { Cell::new(0) }; // 0 options, 1 components, 2 working, 3 done
     static INSTALL_MODE: Cell<usize> = const { Cell::new(ID_EXPRESS) };
     static REMOVING_ALL: Cell<bool> = const { Cell::new(false) }; // the job is "remove WinRust"
+    static OPEN_MACDOCK_RECT: Cell<Box4> = const { Cell::new([164.0, 345.0, 396.0, 379.0]) };
+    static FOCUS_ID: Cell<Option<usize>> = const { Cell::new(None) };
+    static ARKE_DIALOG: Cell<Option<ArkeDialogKind>> = const { Cell::new(None) };
+    static GPU_BANNER_DISMISSED: Cell<bool> = const { Cell::new(false) };
 }
 /// What the last job did, (plugin, install?, error) in order: the done page lists it.
 pub(crate) static RESULTS: Mutex<Vec<(usize, bool, Option<String>)>> = Mutex::new(Vec::new());
 
-/// Installable components, in install order (topbar comes before rust-explorer, which needs it).
+/// Read-only visual preview state selector for deterministic Windows 11 GDI+/DWM parity screenshots (`M-D5`–`M-D7`).
+/// Never writes to `HKLM`, `%ProgramFiles%`, or system services.
+pub(crate) unsafe fn apply_ui_preview_state(hwnd: HWND, mode: &str) {
+    PAGE.set(1);
+    ARKE_PROBE_STARTED.store(true, Relaxed);
+    ARKE_PROBE_STATE.store(1, Relaxed);
+    SELECTED[2].store(true, Relaxed);
+    SELECTED[3].store(true, Relaxed);
+    match mode {
+        "md5" => {
+            INSTALLED[0].store(true, Relaxed);
+            SELECTED[0].store(true, Relaxed);
+            HOVER.set(Some(ID_CHECK + 3));
+        }
+        "md6-settings" => {
+            INSTALLED[2].store(true, Relaxed);
+            OPEN_MACDOCK_RECT.set(open_macdock_box(WIN_W));
+            SETTINGS.set(Some(2));
+        }
+        "md6-r4" => {
+            ask(
+                hwnd,
+                Dialog {
+                    title: "Install the selected?".into(),
+                    text: String::new(),
+                    ok: "Install".into(),
+                    danger: false,
+                    act: Act::InstallAll,
+                    arke_mode: ArkeConfirmMode::ShellR4,
+                },
+            );
+        }
+        "md6-danger" => {
+            ask(
+                hwnd,
+                Dialog {
+                    title: "Remove WinRust?".into(),
+                    text: "All components will be removed. Windows Search, the stock Task Manager, the taskbar and regular Explorer come back.".into(),
+                    ok: "Remove all".into(),
+                    danger: true,
+                    act: Act::Rollback,
+                    arke_mode: ArkeConfirmMode::None,
+                },
+            );
+        }
+        "md7-gpu" => {
+            ARKE_DIALOG.set(Some(ArkeDialogKind::GpuFallback));
+            FOCUS_ID.set(Some(ID_ARKE_CTA3));
+        }
+        "md7-integrity" => {
+            ARKE_DIALOG.set(Some(ArkeDialogKind::IntegrityError));
+            FOCUS_ID.set(Some(ID_ARKE_CTA1));
+        }
+        "md7-offline" => {
+            ARKE_PROBE_STATE.store(2, Relaxed);
+            ARKE_DIALOG.set(Some(ArkeDialogKind::OfflineMissing));
+            FOCUS_ID.set(Some(ID_ARKE_CTA2));
+        }
+        _ => {}
+    }
+    InvalidateRect(hwnd, null(), 0);
+}
+
+/// Installable components, in install order (topbar comes before Arke + rs-desktop, which needs it).
 pub(crate) fn ready() -> impl Iterator<Item = usize> {
     (0..PLUGINS.len()).filter(|&i| PLUGINS[i].actions.is_some() && PLUGINS[i].bulk)
 }
@@ -263,9 +382,82 @@ pub(crate) fn shell_switch_box(w: f32) -> Box4 {
     [b[0], b[1] + 64.0, b[2], b[3] + 64.0]
 }
 
-/// Index of rust-explorer in PLUGINS.
+/// "Open MacDock Settings…" action button inside the topbar settings modal (`[164, 345, 396, 379]` at `w = 800`).
+pub(crate) fn open_macdock_box(w: f32) -> Box4 {
+    let (d, _, _) = dialog_boxes(w);
+    [d[0] + 24.0, d[1] + 240.0, d[0] + 256.0, d[1] + 274.0]
+}
+
+/// Expands `open_macdock_box(w)` up to the modal's right content margin (`472` DIP max) when a translated label exceeds `212` DIP.
+pub(crate) fn open_macdock_box_for_width(w: f32, text_width: f32) -> Box4 {
+    let (d, _, _) = dialog_boxes(w);
+    let base = open_macdock_box(w);
+    let max_right = d[2] - 24.0;
+    let width = if text_width > 212.0 { text_width + 20.0 } else { 232.0 };
+    [base[0], base[1], (base[0] + width).min(max_right), base[3]]
+}
+
+/// Whether `topbar.exe --settings` can be launched from the Gear Settings modal.
+pub(crate) fn topbar_settings_ready() -> bool {
+    PLUGINS.iter().position(|p| p.name == "topbar").is_some_and(|idx| INSTALLED[idx].load(Relaxed)) && bar_dir().join("topbar.exe").is_file()
+}
+
+/// Components that always surface their explicit `warn` paragraph in the confirmation dialog (`DSG-M10` Panel A).
+pub(crate) fn should_warn_on_install(name: &str, bulk: bool) -> bool {
+    name == "topbar" || name == RUST_EXPLORER || !bulk
+}
+
+/// Index of rust-explorer (Arke + rs-desktop) in PLUGINS.
 fn explorer_idx() -> Option<usize> {
     PLUGINS.iter().position(|p| p.name == crate::selection::RUST_EXPLORER)
+}
+
+fn is_arke_plugin(name: &str) -> bool {
+    name == RUST_EXPLORER || name == "rust-explorer-app"
+}
+
+fn display_name(name: &str) -> &str {
+    match name {
+        RUST_EXPLORER => "Arke + rs-desktop",
+        "rust-explorer-app" => "Arke (App)",
+        _ => name,
+    }
+}
+
+fn trigger_arke_companion_probe(hwnd: HWND) {
+    if ARKE_PROBE_STARTED.swap(true, Relaxed) {
+        return;
+    }
+    let h = hwnd as isize;
+    thread::spawn(move || {
+        let code = match probe_companion_status() {
+            ArkeCompanionStatus::VerifiedReady(_) => 1u8,
+            ArkeCompanionStatus::MissingPayload => 2u8,
+            ArkeCompanionStatus::OnlineOnly => 0u8,
+        };
+        ARKE_PROBE_STATE.store(code, Relaxed);
+        unsafe { PostMessageW(h as HWND, WM_ARKE_PROBE, 0, 0) };
+    });
+}
+
+fn arke_dialog_cta_boxes(w: f32, kind: ArkeDialogKind) -> (Box4, Box4, Box4, Box4) {
+    let (d, _, _) = dialog_boxes(w);
+    let y0 = d[1] + 386.0;
+    let y1 = d[1] + 420.0;
+    match kind {
+        ArkeDialogKind::GpuFallback => (
+            d,
+            [d[0] + 24.0, y0, d[0] + 186.0, y1],
+            [d[0] + 194.0, y0, d[0] + 314.0, y1],
+            [d[0] + 322.0, y0, d[0] + 496.0, y1],
+        ),
+        ArkeDialogKind::IntegrityError | ArkeDialogKind::OfflineMissing => (
+            d,
+            [d[0] + 24.0, y0, d[0] + 194.0, y1],
+            [d[0] + 202.0, y0, d[0] + 386.0, y1],
+            [d[0] + 394.0, y0, d[0] + 496.0, y1],
+        ),
+    }
 }
 
 /// "Update available: v0.6.0" at the bottom of the step list.
@@ -303,17 +495,69 @@ pub(crate) fn scale() -> f32 {
     }
 }
 
-/// A button: `kind` 0 = primary (accent), 1 = secondary (outlined), 2 = danger (red), 3 = disabled.
+/// A button: `kind` 0 = primary (accent), 1 = secondary (outlined), 2 = danger (`ADV-01` `#D92B22`/`#B81F18`), 3 = disabled.
 pub(crate) unsafe fn button(ui: &Ui, b: Box4, label: &str, kind: u8, hot: bool) {
+    button_sized(ui, b, label, kind, hot, 12.5);
+}
+
+unsafe fn button_sized(ui: &Ui, b: Box4, label: &str, kind: u8, hot: bool, font_size: f32) {
     let (fill, line, fg, wt) = match kind {
         0 => (ACCENT, ACCENT, ON_ACCENT, 700),
         1 => (BG, rgb(120, 120, 120), TEXT, 600),
-        2 => (BAD, BAD, rgb(255, 255, 255), 700),
-        _ => (rgb(52, 52, 52), rgb(52, 52, 52), lerp(DIM, BG, 0.3), 600),
+        2 => (DANGER_HC, DANGER_HC, rgb(255, 255, 255), 700),
+        _ => (rgb(52, 52, 52), rgb(52, 52, 52), DIM_AA, 600),
     };
-    let (fill, line) = if hot && kind != 3 { (lerp(fill, rgb(255, 255, 255), 0.12), lerp(line, rgb(255, 255, 255), 0.2)) } else { (fill, line) };
+    let (fill, line) = if hot && kind == 2 {
+        (DANGER_HC_HOVER, DANGER_HC_HOVER)
+    } else if hot && kind != 3 {
+        (lerp(fill, rgb(255, 255, 255), 0.12), lerp(line, rgb(255, 255, 255), 0.2))
+    } else {
+        (fill, line)
+    };
     ui.round(b, 3.0, fill, line);
-    ui.text(&label.to_uppercase(), b, 12.5, wt, fg, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    ui.text(&label.to_uppercase(), b, font_size, wt, fg, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+}
+
+/// Mixed-case 3-CTA button helper for `M-D7` dialogs (preserves lowercase `arke.log` and fits 3 CTAs in 472 DIP).
+unsafe fn arke_dialog_button(ui: &Ui, b: Box4, label: &str, kind: u8, hot: bool) {
+    let (fill, line, fg, wt) = match kind {
+        0 => (ACCENT, ACCENT, ON_ACCENT, 700),
+        1 => (BG, rgb(120, 120, 120), TEXT, 600),
+        2 => (DANGER_HC, DANGER_HC, rgb(255, 255, 255), 700),
+        _ => (rgb(52, 52, 52), rgb(52, 52, 52), DIM_AA, 600),
+    };
+    let (fill, line) = if hot && kind == 2 {
+        (DANGER_HC_HOVER, DANGER_HC_HOVER)
+    } else if hot && kind != 3 {
+        (lerp(fill, rgb(255, 255, 255), 0.12), lerp(line, rgb(255, 255, 255), 0.2))
+    } else {
+        (fill, line)
+    };
+    ui.round(b, 3.0, fill, line);
+    let max_w = (b[2] - b[0] - 12.0).max(20.0);
+    let sz = if ui.width(label, 11.0, wt) > max_w { 10.0 } else { 11.0 };
+    ui.text(label, [b[0] + 4.0, b[1], b[2] - 4.0, b[3]], sz, wt, fg, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+}
+
+/// Draws a WCAG 2.2 SC 2.4.13 `2.0` DIP `#8AC4FF` keyboard focus ring (`2.0` DIP offset).
+unsafe fn draw_focus_ring(ui: &Ui, b: Box4, rad: f32) {
+    let off = 2.0;
+    let t = 2.0;
+    let outer = [b[0] - off - t, b[1] - off - t, b[2] + off + t, b[3] + off + t];
+    let inner = [b[0] - off, b[1] - off, b[2] + off, b[3] + off];
+    ui.shape([outer[0], outer[1], outer[2], inner[1]], rad.min(1.0), argb(FOCUS_RING, 255));
+    ui.shape([outer[0], inner[3], outer[2], outer[3]], rad.min(1.0), argb(FOCUS_RING, 255));
+    ui.shape([outer[0], inner[1], inner[0], inner[3]], 0.0, argb(FOCUS_RING, 255));
+    ui.shape([inner[2], inner[1], outer[2], inner[3]], 0.0, argb(FOCUS_RING, 255));
+}
+
+/// Draws the inline `AGPL-3.0-only` SPDX compliance pill (`h = 18.0 <= ROW_H 28.0`, `r = 9.0`, `ADV-04` `10.0` DIP).
+unsafe fn draw_arke_license_badge(ui: &Ui, right: f32, cy: f32) -> f32 {
+    let bw = ui.width(ARKE_LICENSE_BADGE_TEXT, ARKE_LICENSE_BADGE_FONT_DIP, 600) + 12.0;
+    let pill = [right - bw, cy - 9.0, right, cy + 9.0];
+    ui.round(pill, 9.0, ARKE_BADGE_BG, ARKE_BADGE_BORDER);
+    ui.text(ARKE_LICENSE_BADGE_TEXT, pill, ARKE_LICENSE_BADGE_FONT_DIP, 600, ARKE_BADGE_INK, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    bw
 }
 
 /// The on/off switch of the settings panel.
@@ -371,7 +615,7 @@ unsafe fn title(ui: &Ui, t: &str, sub: &str) {
 
 /// The status line (the last job's message, a language switch) or `fallback`, wrapped over two lines above the footer.
 unsafe fn note(ui: &Ui, fallback: &str) {
-    let (m, ok) = MSG.lock().unwrap().clone();
+    let (m, ok) = MSG.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let (m, fg) = if m.is_empty() { (fallback.to_string(), DIM) } else if ok { (m, GOOD) } else { (m, BAD) };
     ui.text(&m, [X0, NOTE_Y, X1, FOOT_Y - 8.0], 12.0, 400, fg, DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS);
 }
@@ -449,11 +693,11 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
         let fg = if cur { TEXT } else if done { lerp(TEXT, DIM, 0.3) } else { DIM };
         ui.text(label, [56.0, y, SIDE_W - 8.0, y + 38.0], 13.5, if cur { 600 } else { 400 }, fg, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
     }
-    if let Some(v) = update::NEWER.lock().unwrap().clone() {
+    if let Some(v) = update::NEWER.lock().unwrap_or_else(|e| e.into_inner()).clone() {
         let t = tf!("Новая версия {} ›", "New version {} ›", ja: "新しいバージョン {} ›", pt: "Nova versão {} ›", zh: "新版本 {} ›", es: "Nueva versión {} ›", de: "Neue Version {} ›", fr: "Nouvelle version {} ›", tr: "Yeni sürüm {} kapıda ›", tw: "新版本 {} ›", v);
         ui.text(&t, update_box(w), 12.0, 600, if hot(ID_UPDATE) { TEXT } else { ACCENT }, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
     }
-    ui.text(&update::current(), [20.0, WIN_H - 48.0, SIDE_W - 12.0, WIN_H - 24.0], 12.0, 400, lerp(DIM, SIDE, 0.25), DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+    ui.text(&update::current(), [20.0, WIN_H - 48.0, SIDE_W - 12.0, WIN_H - 24.0], 12.0, 400, DIM_AA, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
     ui.shape([SIDE_W, FOOT_Y, w, FOOT_Y + hair], 0.0, argb(BORDER, 255));
 
     let n = PLUGINS.len();
@@ -532,31 +776,44 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
             ui.text(if all_on { t!("Снять все", "Select none", ja: "すべて選択解除", pt: "Desmarcar tudo", zh: "全不选", es: "No seleccionar ninguno", de: "Keine auswählen", fr: "Tout désélectionner", tr: "Seçimleri temizle", tw: "全不選", ko: "모두 선택 해제") } else { t!("Выбрать все", "Select all", ja: "すべて選択", pt: "Selecionar tudo", zh: "全选", es: "Seleccionar todo", de: "Alle auswählen", fr: "Tout sélectionner", tr: "Hepsini seç", tw: "全選", ko: "모두 선택") }, all_box(w), 12.5, 600, if hot(ID_ALL) { TEXT } else { ACCENT }, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
             if N_EXTRA > 0 {
                 ui.text(t!("Дополнительно", "Extras", ja: "オプション", pt: "Extras", zh: "附加功能", fr: "Options supplémentaires", tr: "Ekstralar", tw: "附加功能"), [X0, EXTRA_SEC_Y, X1, EXTRA_SEC_Y + 22.0], 12.0, 700, DIM, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-                ui.text(t!("Только по вашему выбору", "Only when you choose", ja: "選択したときのみ", pt: "Somente quando você escolher", zh: "仅在手动选择时", es: "Solo si tú lo eliges", de: "Nur nach Ihrer Wahl", fr: "Uniquement sur demande", tr: "Yalnızca sen seçersen", tw: "僅於手動選取時"), [X0, EXTRA_SEC_Y, X1, EXTRA_SEC_Y + 22.0], 12.0, 400, lerp(DIM, BG, 0.3), DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
+                ui.text(t!("Только по вашему выбору", "Only when you choose", ja: "選択したときのみ", pt: "Somente quando você escolher", zh: "仅在手动选择时", es: "Solo si tú lo eliges", de: "Nur nach Ihrer Wahl", fr: "Uniquement sur demande", tr: "Yalnızca sen seçersen", tw: "僅於手動選取時"), [X0, EXTRA_SEC_Y, X1, EXTRA_SEC_Y + 22.0], 12.0, 400, DIM_AA, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
             }
             let (to_rm, to_add) = diff();
             let gear = gear_box(w);
+            let probe = ARKE_PROBE_STATE.load(Relaxed);
+            let focused = FOCUS_ID.get();
             for (k, i) in rows().enumerate() {
                 let p = &PLUGINS[i];
                 let r = row_box(k, w);
                 let mid = (r[1] + r[3]) / 2.0;
-                if hot(ID_CHECK + i) {
+                let row_hot = hot(ID_CHECK + i);
+                if row_hot {
                     ui.shape(r, 0.0, argb(rgb(44, 44, 44), 255));
                 }
                 ui.shape([r[0], r[3] - hair, r[2], r[3]], 0.0, argb(rgb(48, 48, 48), 255));
                 check(&ui, [X0 + 8.0, mid - 9.0, X0 + 26.0, mid + 9.0], SELECTED[i].load(Relaxed), locked(i));
                 ui.text_in(p.glyph, [X0 + 32.0, mid - 10.0, X0 + 50.0, mid + 10.0], 14.0, 400, tile_color(p.name), DT_CENTER | DT_VCENTER | DT_SINGLELINE, icons);
-                ui.text(p.name, [NAME_X, r[1], DESC_X - 34.0, r[3]], 13.5, 600, TEXT, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+                ui.text(display_name(p.name), [NAME_X, r[1], DESC_X - 34.0, r[3]], 13.5, 600, TEXT, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
                 if let Some((_, gb)) = gear.filter(|&(gi, _)| gi == i) {
                     ui.text_in("\u{E713}", gb, 14.0, 400, if hot(ID_GEAR) { TEXT } else { DIM }, DT_CENTER | DT_VCENTER | DT_SINGLELINE, icons);
+                    if focused == Some(ID_GEAR) {
+                        draw_focus_ring(&ui, gb, 2.0);
+                    }
                 }
                 let installed = INSTALLED[i].load(Relaxed);
+                let selected = SELECTED[i].load(Relaxed);
                 let status = if to_rm.contains(&i) {
-                    Some((t!("Будет удалён", "Will be removed", ja: "削除されます", pt: "Será removido", zh: "将被移除", es: "Se quitará", de: "Wird entfernt", fr: "Sera supprimé", tr: "Kaldırılacak", tw: "將會移除"), BAD))
+                    // Use `#FF6961` (`4.95:1`) on hovered `#2C2C2C` row (`M-D5` WCAG AA)
+                    let rm_col = if row_hot { BAD_TEXT_PANEL } else { BAD };
+                    Some((t!("Будет удалён", "Will be removed", ja: "削除されます", pt: "Será removido", zh: "将被移除", es: "Se quitará", de: "Wird entfernt", fr: "Sera supprimé", tr: "Kaldırılacak", tw: "將會移除"), rm_col))
                 } else if to_add.contains(&i) {
                     Some((t!("Будет установлен", "Will be installed", ja: "インストールされます", pt: "Será instalado", zh: "将被安装", es: "Se instalará", de: "Wird installiert", fr: "Sera installé", tr: "Yüklenecek", tw: "將會安裝"), ACCENT))
                 } else if installed {
                     Some((if p.bulk { t!("Установлен", "Installed", ja: "インストール済み", pt: "Instalado", zh: "已安装", es: "Instalado", de: "Installiert", fr: "Installé", tr: "Yüklü", tw: "已安裝") } else { t!("Применён", "Applied", ja: "適用済み", pt: "Aplicado", zh: "已应用", es: "Aplicado", de: "Angewendet", fr: "Appliqué", tr: "Uygulandı", tw: "已套用") }, DIM))
+                } else if is_arke_plugin(p.name) && !selected && probe == 1 {
+                    Some((i18n::tables::extra("Verified", t!("Проверен", "Verified", ja: "検証済み", pt: "Verificado", zh: "已验证")), GOOD))
+                } else if is_arke_plugin(p.name) && !selected && probe == 2 {
+                    Some((i18n::tables::extra("Missing payload", t!("Нет пакета", "Missing payload", ja: "パッケージなし", pt: "Pacote ausente", zh: "缺少安装包")), ARKE_WARN_INK))
                 } else {
                     None
                 };
@@ -566,16 +823,32 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
                     ui.text(st, [right - sw - 2.0, r[1], right, r[3]], 12.0, 400, c, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
                     right -= sw + 14.0;
                 }
+                if is_arke_plugin(p.name) {
+                    let bw = draw_arke_license_badge(&ui, right, mid);
+                    right -= bw + 8.0;
+                }
                 let desc = p.desc.get();
                 let short = desc.split(". ").next().unwrap_or(desc).trim_end_matches('.');
-                ui.text(short, [DESC_X, r[1], right, r[3]], 12.0, 400, DIM, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+                if right >= DESC_X + 36.0 {
+                    ui.text(short, [DESC_X, r[1], right, r[3]], 12.0, 400, DIM, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+                }
+                if focused == Some(ID_CHECK + i) {
+                    draw_focus_ring(&ui, [r[0] + 2.0, r[1] + 2.0, r[2] - 2.0, r[3] - 2.0], 2.0);
+                }
             }
-            // the hovered component's full description, else the status line
-            match hover.filter(|&h| h >= ID_CHECK).map(|h| h - ID_CHECK) {
+            // the hovered or keyboard-focused component's full description, else the status line
+            let preview_idx = hover
+                .or(focused)
+                .filter(|&h| h >= ID_CHECK)
+                .map(|h| h - ID_CHECK);
+            match preview_idx {
                 Some(i) => ui.text(PLUGINS[i].desc.get(), [X0, NOTE_Y, X1, FOOT_Y - 8.0], 12.0, 400, DIM, DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS),
                 None => note(&ui, t!("Наведите на компонент, чтобы прочитать, что он меняет.", "Point at a component to read what it changes.", ja: "コンポーネントにポインターを合わせると、何が変わるかが表示されます。", pt: "Aponte para um componente para ler o que ele altera.", zh: "将指针移到组件上，即可查看它会更改什么。", es: "Pasa el puntero por un componente para leer qué cambia.", de: "Zeigen Sie auf eine Komponente, um zu lesen, was sie ändert.", fr: "Survolez un composant pour voir les modifications qu’il apporte.", tr: "Neyi değiştirdiğini görmek için bileşenin üzerine gel.", tw: "將游標移至元件上方，即可檢視其變更內容。")),
             }
             button(&ui, back_box(), t!("Назад", "Back", ja: "戻る", pt: "Voltar", zh: "上一步", es: "Atrás", de: "Zurück", fr: "Retour", tr: "Geri", tw: "上一步", ko: "뒤로"), 1, hot(ID_BACK));
+            if focused == Some(ID_BACK) {
+                draw_focus_ring(&ui, back_box(), 3.0);
+            }
             let (label, kind) = match (to_rm.len(), to_add.len()) {
                 (0, 0) if n_inst == 0 => (t!("Ничего не выбрано", "Nothing selected", ja: "未選択", pt: "Nada selecionado", zh: "未选择", es: "No hay nada seleccionado", de: "Nichts ausgewählt", fr: "Aucun composant sélectionné", tr: "Hiçbir şey seçilmedi", tw: "未選取任何項目").to_string(), 3),
                 (0, 0) => (t!("Обновить", "Update", ja: "更新", pt: "Atualizar", zh: "更新", es: "Actualizar", de: "Aktualisieren", fr: "Mettre à jour", tr: "Güncelle", tw: "更新", ko: "업데이트").to_string(), 0),
@@ -584,6 +857,9 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
                 (r, a) => (tf!("Применить +{a} −{r}", "Apply +{a} −{r}", ja: "適用 +{a} −{r}", pt: "Aplicar +{a} −{r}", zh: "应用 +{a} −{r}", es: "Aplicar +{a} −{r}", de: "Anwenden +{a} −{r}", fr: "Appliquer +{a} −{r}", tr: "Uygula +{a} -{r}", tw: "套用 +{a} −{r}"), 0),
             };
             button(&ui, primary_box(), &label, kind, hot(ID_MAIN) && kind != 3);
+            if focused == Some(ID_MAIN) && kind != 3 {
+                draw_focus_ring(&ui, primary_box(), 3.0);
+            }
         }
         2 => {
             let all = REMOVING_ALL.get();
@@ -592,7 +868,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
                 if all { t!("Удаление WinRust", "Removing WinRust", ja: "WinRust を削除しています", pt: "Removendo a WinRust", zh: "正在移除 WinRust", es: "Quitando WinRust", de: "WinRust wird entfernt", fr: "Désinstallation de WinRust", tr: "WinRust kaldırılıyor", tw: "正在移除 WinRust") } else { t!("Установка WinRust", "Installing WinRust", ja: "WinRust をインストールしています", pt: "Instalando a WinRust", zh: "正在安装 WinRust", es: "Instalando WinRust", de: "WinRust wird installiert", fr: "Installation de WinRust", tr: "WinRust yükleniyor", tw: "正在安裝 WinRust") },
                 t!("Не закрывайте окно до конца. Экран может мигнуть, пока меняются части Windows.", "Keep the window open until it finishes. The screen may flicker while Windows parts are swapped.", ja: "完了するまでウィンドウを閉じないでください。Windows の部品を入れ替える間、画面がちらつくことがあります。", pt: "Mantenha a janela aberta até terminar. A tela pode piscar enquanto partes do Windows são trocadas.", zh: "完成之前请不要关闭窗口。替换 Windows 部件时屏幕可能会闪烁。", es: "Deja la ventana abierta hasta que termine. La pantalla puede parpadear mientras se cambian partes de Windows.", de: "Lassen Sie das Fenster geöffnet, bis der Vorgang abgeschlossen ist. Der Bildschirm kann flackern, während Windows-Teile ausgetauscht werden.", fr: "Gardez cette fenêtre ouverte jusqu’à la fin. L’écran peut clignoter pendant le remplacement des composants Windows.", tr: "İşlem bitene kadar pencereyi açık tut. Windows bileşenleri değişirken ekran titreyebilir.", tw: "完成前請勿關閉此視窗。替換 Windows 元件時，螢幕可能會閃爍。"),
             );
-            let steps = STEPS.lock().unwrap().clone();
+            let steps = STEPS.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let job = JOB.load(Relaxed);
             let pos = steps.iter().position(|&(i, _)| i == job);
             let total = steps.len().max(1);
@@ -631,23 +907,37 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
             let _ = n;
         }
         _ => {
-            let (msg, ok) = MSG.lock().unwrap().clone();
+            let (msg, ok) = MSG.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let all = REMOVING_ALL.get();
-            let results = RESULTS.lock().unwrap().clone();
+            let results = RESULTS.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let c = [X0, 92.0, X0 + 44.0, 136.0];
             let col = if ok { ACCENT } else { BAD };
             ui.round(c, 22.0, col, col);
-            ui.text_in(if ok { "\u{E73E}" } else { "\u{E711}" }, c, 18.0, 700, ON_ACCENT, DT_CENTER | DT_VCENTER | DT_SINGLELINE, icons);
+            ui.text_in(if ok { "\u{E73E}" } else { "\u{E711}" }, c, 18.0, 700, if ok { ON_ACCENT } else { rgb(255, 255, 255) }, DT_CENTER | DT_VCENTER | DT_SINGLELINE, icons);
             let head = match (ok, all) {
                 (true, true) => t!("WinRust удалён", "WinRust has been removed", ja: "WinRust を削除しました", pt: "A WinRust foi removida", zh: "WinRust 已移除", es: "WinRust se ha quitado", de: "WinRust wurde entfernt", fr: "WinRust a été désinstallé", tr: "WinRust kaldırıldı", tw: "WinRust 已移除"),
                 (true, false) => t!("Установка WinRust завершена", "WinRust setup has finished", ja: "WinRust のセットアップが完了しました", pt: "A instalação da WinRust terminou", zh: "WinRust 安装已完成", es: "La instalación de WinRust ha terminado", de: "Das WinRust-Setup ist abgeschlossen", fr: "L’installation de WinRust est terminée", tr: "WinRust kurulumu tamamlandı", tw: "WinRust 安裝已完成"),
                 (false, _) => t!("Готово, но не всё получилось", "Finished, but not everything worked", ja: "完了しましたが、一部失敗しました", pt: "Concluído, mas nem tudo funcionou", zh: "已完成，但有部分失败", es: "Terminó, pero no todo funcionó", de: "Abgeschlossen, aber nicht alles hat funktioniert", fr: "Terminé, mais certaines opérations ont échoué", tr: "Bitti ama bazı şeyler yolunda gitmedi", tw: "已完成，但部分項目發生問題"),
             };
             ui.text(head, [c[2] + 16.0, 92.0, X1, 118.0], 21.0, 600, TEXT, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+            let r4_installed = results.iter().any(|(i, inst, err)| *inst && err.is_none() && PLUGINS[*i].name == RUST_EXPLORER);
+            let arke_installed_ok = results.iter().any(|(i, inst, err)| *inst && err.is_none() && is_arke_plugin(PLUGINS[*i].name));
+            let arke_failed = results.iter().any(|(i, _, err)| err.is_some() && is_arke_plugin(PLUGINS[*i].name));
             let sub = if !ok {
                 t!("Ошибка указана ниже. Остальное установлено; можно вернуться к параметрам и повторить.", "The error is shown below. The rest is installed; go back to the options to try again.", ja: "エラーは下に表示されています。それ以外はインストール済みです。オプションに戻って再試行できます。", pt: "O erro aparece abaixo. O resto foi instalado; volte às opções para tentar de novo.", zh: "错误显示在下方。其余部分已安装；可以返回选项重试。", es: "El error se muestra abajo. El resto está instalado; vuelve a las opciones para intentarlo de nuevo.", de: "Der Fehler wird unten angezeigt. Der Rest ist installiert; gehen Sie zurück zu den Optionen, um es erneut zu versuchen.", fr: "L’erreur est indiquée ci-dessous. Le reste est installé ; revenez aux options pour réessayer.", tr: "Hata aşağıda. Diğerleri yüklendi; yeniden denemek için seçeneklere dön.", tw: "錯誤訊息顯示於下方。其餘項目已安裝；您可返回選項畫面重試。")
             } else if all {
                 t!("Вернулись поиск Windows, стандартный диспетчер задач, панель задач и Проводник.", "Windows Search, the stock Task Manager, the taskbar and Explorer are back.", ja: "Windows 検索、標準のタスク マネージャー、タスクバー、エクスプローラーが戻りました。", pt: "A Pesquisa do Windows, o Gerenciador de Tarefas padrão, a barra de tarefas e o Explorer voltaram.", zh: "Windows 搜索、系统任务管理器、任务栏和资源管理器都已恢复。", es: "Volvieron la Búsqueda de Windows, el Administrador de tareas original, la barra de tareas y el Explorador.", de: "Die Windows-Suche, der Standard-Task-Manager, die Taskleiste und der Explorer sind wieder da.", fr: "La recherche Windows, le Gestionnaire des tâches, la barre des tâches et l’Explorateur sont restaurés.", tr: "Windows Arama, eski Görev Yöneticisi, görev çubuğu ve Explorer geri geldi.", tw: "Windows Search、系統工作管理員、工作列與檔案總管皆已還原。")
+            } else if r4_installed {
+                i18n::tables::extra(
+                    "Components installed. Sign out and sign back in to activate Arke + rs-desktop.",
+                    t!(
+                        "Компоненты установлены. Выйдите из системы и войдите снова, чтобы включить Arke + rs-desktop.",
+                        "Components installed. Sign out and sign back in to activate Arke + rs-desktop.",
+                        ja: "コンポーネントをインストールしました。サインアウトして再サインインすると Arke + rs-desktop が有効になります。",
+                        pt: "Componentes instalados. Saia e entre novamente para ativar Arke + rs-desktop.",
+                        zh: "组件已安装。请注销并重新登录以启用 Arke + rs-desktop。"
+                    ),
+                )
             } else {
                 t!("Компоненты уже работают. Перезагрузка не обязательна.", "The components are already running. No restart is needed.", ja: "コンポーネントはすでに動作しています。再起動は不要です。", pt: "Os componentes já estão funcionando. Não é preciso reiniciar.", zh: "组件已在运行，无需重启。", es: "Los componentes ya están en marcha. No hace falta reiniciar.", de: "Die Komponenten laufen bereits. Ein Neustart ist nicht nötig.", fr: "Les composants sont déjà actifs. Aucun redémarrage n’est nécessaire.", tr: "Bileşenler çalışıyor. Yeniden başlatmana gerek yok.", tw: "元件已在執行中，無須重新啟動。")
             };
@@ -657,12 +947,26 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
                 ui.text(t!("Состояние", "Status", ja: "状態", pt: "Status", zh: "状态", es: "Estado", fr: "État", tr: "Durum", tw: "狀態"), [X0 + 260.0, 166.0, X1, 188.0], 12.0, 700, DIM, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
                 ui.shape([X0, 190.0, X1, 190.0 + hair], 0.0, argb(BORDER, 255));
             }
+            let mut last_row_bottom = 196.0f32;
             for (k, (i, install, err)) in results.iter().enumerate() {
                 let y = 196.0 + k as f32 * 28.0;
                 if y + 26.0 > NOTE_Y {
                     break;
                 }
-                ui.text(PLUGINS[*i].name, [X0, y, X0 + 260.0, y + 26.0], 13.0, 400, TEXT, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+                last_row_bottom = y + 26.0;
+                let pname = PLUGINS[*i].name;
+                let emphasized = pname == "topbar" || is_arke_plugin(pname);
+                ui.text(pname, [X0, y, X0 + 260.0, y + 26.0], 13.0, if emphasized { 600 } else { 400 }, TEXT, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+                if pname == "topbar" {
+                    let nw = ui.width("topbar", 13.0, 600);
+                    ui.text("(MacDock Liquid Glass Dock & Menu Bar)", [X0 + nw + 8.0, y, X1 - 110.0, y + 26.0], 11.5, 400, DIM, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+                } else if pname == RUST_EXPLORER {
+                    let nw = ui.width(pname, 13.0, 600);
+                    ui.text("(Arke v0.13.2 + rs-desktop · AGPL-3.0-only)", [X0 + nw + 8.0, y, X1 - 110.0, y + 26.0], 11.5, 400, DIM, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+                } else if pname == "rust-explorer-app" {
+                    let nw = ui.width(pname, 13.0, 600);
+                    ui.text("(Arke v0.13.2 · AGPL-3.0-only)", [X0 + nw + 8.0, y, X1 - 110.0, y + 26.0], 11.5, 400, DIM, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+                }
                 let (word, c) = match err {
                     Some(_) => (t!("Ошибка", "Failed", ja: "失敗", pt: "Falhou", zh: "失败", es: "Falló", de: "Fehlgeschlagen", fr: "Échec", tr: "Başarısız", tw: "失敗"), BAD),
                     None if *install => (t!("Установлен", "Installed", ja: "インストール済み", pt: "Instalado", zh: "已安装", es: "Instalado", de: "Installiert", fr: "Installé", tr: "Yüklü", tw: "已安裝"), ACCENT),
@@ -670,23 +974,193 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
                 };
                 ui.text(word, [X0 + 260.0, y, X1, y + 26.0], 13.0, 600, c, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
             }
+            // M-D6 Panel C1/C2 structured cards when space >= 180 DIP below result rows
+            if ok && arke_installed_ok && last_row_bottom <= 340.0 {
+                if r4_installed {
+                    let card_so = [X0, 340.0, X1, 426.0];
+                    ui.round(card_so, 3.0, ARKE_WARN_BG, ARKE_WARN_BORDER);
+                    ui.text("SIGN OUT AND SIGN BACK IN REQUIRED (R4)", [X0 + 12.0, 348.0, X1 - 12.0, 366.0], 11.0, 700, ARKE_WARN_INK, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+                    ui.text("Because ReplaceExplorer changed, perform a clean sign-out/sign-in so Windows IME candidate windows and Windows Settings activate cleanly with rs-desktop.exe.", [X0 + 12.0, 368.0, X1 - 12.0, 402.0], 11.0, 400, TEXT, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+                    ui.text(r"Opt-out fallback: HKCU\Software\rs-shell\NativeDesktop = 1, then sign out/in.", [X0 + 12.0, 404.0, X1 - 12.0, 422.0], 10.5, 400, DIM, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+                }
+                let card_ok = [X0, 438.0, X1, 482.0];
+                ui.round(card_ok, 3.0, ARKE_OK_BG, ARKE_OK_BORDER);
+                ui.text(r"VERIFIED ARKE v0.13.2 · %ProgramFiles%\WinRust-Arke\arke.exe", [X0 + 12.0, 444.0, X1 - 12.0, 460.0], 10.5, 700, ARKE_OK_INK, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+                ui.text("4-layer check passed (SHA-256 + .minisig + file: + version:). License bundle copied.", [X0 + 12.0, 462.0, X1 - 12.0, 478.0], 10.5, 400, TEXT, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+                // M-D7 Panel C inline non-blocking GPU fallback banner (`526 × 36`, `[242, 488, 768, 524]`)
+                if !GPU_BANNER_DISMISSED.get() {
+                    let banner = [X0, 488.0, X1, 524.0];
+                    ui.round(banner, 3.0, ARKE_WARN_BG, ARKE_WARN_BORDER);
+                    ui.text("Arke GPU fallback · ARKE_NO_MICA=1 / WARP", [X0 + 10.0, 492.0, X0 + 270.0, 520.0], 11.0, 600, ARKE_WARN_INK, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+                    arke_dialog_button(&ui, [X0 + 276.0, 493.0, X0 + 392.0, 519.0], "Retry without Mica", 1, hot(ID_BANNER_RETRY));
+                    arke_dialog_button(&ui, [X0 + 398.0, 493.0, X0 + 486.0, 519.0], "Open arke.log", 1, hot(ID_BANNER_LOG));
+                    arke_dialog_button(&ui, [X0 + 492.0, 493.0, X1 - 6.0, 519.0], "×", 1, hot(ID_BANNER_DISMISS));
+                }
+            } else if !ok && arke_failed && last_row_bottom <= 316.0 {
+                let card_err = [X0, 316.0, X1, 430.0];
+                ui.round(card_err, 3.0, ARKE_ERR_BG, ARKE_ERR_BORDER);
+                ui.text("ARKE VERIFICATION FAILED — ROLLED BACK SAFELY", [X0 + 12.0, 326.0, X1 - 12.0, 344.0], 11.5, 700, ARKE_ERR_INK, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+                ui.text(r"arke-0.13.2.exe failed 4-layer SHA-256 / .minisig verification. The staging folder (%ProgramFiles%\WinRust\staging-<pid>\) was deleted before installation. Windows Explorer and existing folder bindings were NOT modified.", [X0 + 12.0, 348.0, X1 - 12.0, 420.0], 11.5, 400, TEXT, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+                arke_dialog_button(&ui, [X0, 442.0, X0 + 210.0, 476.0], "Browse Companion Folder", 1, hot(ID_ARKE_OPEN_DIAG));
+            }
             ui.text(&msg, [X0, NOTE_Y, X1, FOOT_Y - 8.0], 12.0, 400, if ok { DIM } else { BAD }, DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS);
             button(&ui, back_box(), t!("К параметрам", "Options", ja: "オプション", pt: "Opções", zh: "选项", es: "Opciones", de: "Zu den Optionen", tr: "Seçenekler", tw: "選項"), 1, hot(ID_BACK));
             button(&ui, primary_box(), t!("Закрыть", "Close", ja: "閉じる", pt: "Fechar", zh: "关闭", es: "Cerrar", de: "Schließen", fr: "Fermer", tr: "Kapat", tw: "關閉"), 0, hot(ID_MAIN));
         }
     }
 
-    // confirmation dialog over the dimmed window
-    let dialog = DIALOG.with_borrow(|d| d.as_ref().map(|d| (d.title.clone(), d.text.clone(), d.ok.clone(), d.danger)));
-    if let Some((title, text, ok_label, danger)) = dialog {
+    // confirmation dialog over the dimmed window (`M-D6` Panel A1 / A2)
+    let dialog = DIALOG.with_borrow(|d| d.as_ref().map(|d| (d.title.clone(), d.text.clone(), d.ok.clone(), d.danger, d.arke_mode)));
+    if let Some((title, text, ok_label, danger, arke_mode)) = dialog {
         ui.shape([0.0, 0.0, w, WIN_H + 1.0], 0.0, argb(0, 160));
         let (d, cancel, okb) = dialog_boxes(w);
         ui.round(d, 4.0, PANEL, BORDER);
         ui.shape([d[0], d[1], d[2], d[1] + 3.0], 0.0, argb(if danger { BAD } else { ACCENT }, 255));
-        ui.text(&title, [d[0] + 24.0, d[1] + 22.0, d[2] - 24.0, d[1] + 50.0], 16.0, 600, TEXT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        ui.text(&text, [d[0] + 24.0, d[1] + 60.0, d[2] - 24.0, cancel[1] - 14.0], 12.5, 400, DIM, DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS);
+        let title_right = if arke_mode != ArkeConfirmMode::None {
+            let bw = draw_arke_license_badge(&ui, d[2] - 24.0, d[1] + 35.0);
+            d[2] - 24.0 - bw - 8.0
+        } else {
+            d[2] - 24.0
+        };
+        ui.text(&title, [d[0] + 24.0, d[1] + 22.0, title_right, d[1] + 50.0], 16.0, 600, TEXT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        match arke_mode {
+            ArkeConfirmMode::AppR3 => {
+                ui.text(r"Installs Koimsurai/Arke v0.13.2 as a standalone file manager in %ProgramFiles%\WinRust-Arke\arke.exe with an 'Arke' Start menu shortcut. Windows Explorer, the taskbar, and folder defaults stay unchanged. No topbar is needed.", [d[0] + 24.0, d[1] + 60.0, d[2] - 24.0, d[1] + 148.0], 12.0, 400, DIM, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+                let c_lic = [d[0] + 24.0, d[1] + 160.0, d[2] - 24.0, d[1] + 220.0];
+                ui.round(c_lic, 3.0, ARKE_BADGE_BG, ARKE_BADGE_BORDER);
+                ui.text("LICENSE & OFFICIAL SOURCE (MERE AGGREGATE)", [c_lic[0] + 10.0, c_lic[1] + 6.0, c_lic[2] - 10.0, c_lic[1] + 22.0], 10.5, 700, ARKE_BADGE_INK, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+                ui.text("Arke is AGPL-3.0-only (separate from WinRust's MIT OR Apache-2.0). Official source: github.com/Koimsurai/Arke/releases (or verified companion).", [c_lic[0] + 10.0, c_lic[1] + 24.0, c_lic[2] - 10.0, c_lic[3] - 6.0], 11.0, 400, TEXT, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+                let c_smart = [d[0] + 24.0, d[1] + 232.0, d[2] - 24.0, d[1] + 320.0];
+                ui.round(c_smart, 3.0, ARKE_INFO_BG, ARKE_INFO_BORDER);
+                ui.text("VERIFICATION & SMARTSCREEN NOTE (D2)", [c_smart[0] + 10.0, c_smart[1] + 6.0, c_smart[2] - 10.0, c_smart[1] + 22.0], 10.5, 700, ARKE_INFO_INK, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+                ui.text("WinRust verifies SHA-256 + .minisig (Ed25519 / BLAKE2b-512) before install. The official binary is unsigned (no Authenticode); Windows SmartScreen may appear on first run. Avoid arke-explorer.com & github.com/arke-file-explorer.", [c_smart[0] + 10.0, c_smart[1] + 24.0, c_smart[2] - 10.0, c_smart[3] - 6.0], 11.0, 400, TEXT, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+            }
+            ArkeConfirmMode::ShellR4 => {
+                ui.text("Windows Explorer is DISABLED as the shell. Koimsurai/Arke v0.13.2 handles folders, Win+E, and Recycle Bin; rs-desktop.exe (MIT OR Apache-2.0) draws wallpaper, desktop icons, Alt+F4, and --settings. Requires topbar.", [d[0] + 24.0, d[1] + 60.0, d[2] - 24.0, d[1] + 126.0], 11.5, 400, DIM, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+                let c_so = [d[0] + 24.0, d[1] + 136.0, d[2] - 24.0, d[1] + 180.0];
+                ui.round(c_so, 3.0, ARKE_WARN_BG, ARKE_WARN_BORDER);
+                ui.text("SIGN-OUT / SIGN-IN REQUIRED (ReplaceExplorer / NativeDesktop)", [c_so[0] + 10.0, c_so[1] + 4.0, c_so[2] - 10.0, c_so[1] + 20.0], 10.5, 700, ARKE_WARN_INK, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+                ui.text("Sign out and sign back in after applying to avoid IME or Settings issues.", [c_so[0] + 10.0, c_so[1] + 20.0, c_so[2] - 10.0, c_so[3] - 4.0], 11.0, 400, TEXT, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+                let c_sec = [d[0] + 24.0, d[1] + 190.0, d[2] - 24.0, d[1] + 276.0];
+                ui.round(c_sec, 3.0, ARKE_INFO_BG, ARKE_INFO_BORDER);
+                ui.text("LICENSE, SOURCE & SECURITY (AGPL-3.0-only · UNSIGNED)", [c_sec[0] + 10.0, c_sec[1] + 5.0, c_sec[2] - 10.0, c_sec[1] + 21.0], 10.5, 700, ARKE_INFO_INK, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+                ui.text("Arke is AGPL-3.0-only (separate from WinRust's MIT OR Apache-2.0). Fetched only from github.com/Koimsurai/Arke/releases (or verified companion) via SHA-256 + .minisig. Binary is unsigned (SmartScreen may appear). Never use arke-explorer.com or github.com/arke-file-explorer.", [c_sec[0] + 10.0, c_sec[1] + 22.0, c_sec[2] - 10.0, c_sec[3] - 4.0], 10.5, 400, TEXT, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+                ui.text("Recovery: Ctrl+Alt+Del > Task Manager > Run new task > explorer.exe, then uninstall. InventorySvc disabled, DoSvc manual, svchost merged (reverted on uninstall).", [d[0] + 24.0, d[1] + 286.0, d[2] - 24.0, cancel[1] - 10.0], 11.0, 400, DIM, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+            }
+            ArkeConfirmMode::None => {
+                ui.text(&text, [d[0] + 24.0, d[1] + 60.0, d[2] - 24.0, cancel[1] - 14.0], 12.5, 400, DIM, DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS);
+            }
+        }
         button(&ui, cancel, t!("Отмена", "Cancel", ja: "キャンセル", pt: "Cancelar", zh: "取消", es: "Cancelar", de: "Abbrechen", fr: "Annuler", tr: "İptal", tw: "取消"), 1, hot(ID_CANCEL));
         button(&ui, okb, &ok_label, if danger { 2 } else { 0 }, hot(ID_OK));
+        if FOCUS_ID.get() == Some(ID_CANCEL) {
+            draw_focus_ring(&ui, cancel, 3.0);
+        } else if FOCUS_ID.get() == Some(ID_OK) {
+            draw_focus_ring(&ui, okb, 3.0);
+        }
+    }
+
+    // M-D7 dialogs (A1 GPU Fallback, B1 Integrity Error, B2 Offline Missing)
+    if let Some(ak) = ARKE_DIALOG.get() {
+        ui.shape([0.0, 0.0, w, WIN_H + 1.0], 0.0, argb(0, 160));
+        let (d, cta1, cta2, cta3) = arke_dialog_cta_boxes(w, ak);
+        ui.round(d, 4.0, PANEL, BORDER);
+        match ak {
+            ArkeDialogKind::GpuFallback => {
+                ui.shape([d[0], d[1], d[2], d[1] + 3.0], 0.0, argb(ARKE_WARN_INK, 255));
+                ui.text(i18n::tables::extra("Arke graphics fallback", "Arke graphics fallback"), [d[0] + 24.0, d[1] + 22.0, d[0] + 354.0, d[1] + 50.0], 16.0, 600, TEXT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                let chip = [d[0] + 368.0, d[1] + 27.0, d[0] + 496.0, d[1] + 45.0];
+                ui.round(chip, 9.0, ARKE_WARN_BG, ARKE_WARN_BORDER);
+                ui.text("GPUI 0.3.14 · M2–M4", chip, 10.0, 600, ARKE_WARN_INK, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                ui.text("Arke could not render cleanly on the active Direct3D 11 adapter (for example VirtualBox VBoxSVGA with 256 MB VRAM or a driver rejecting Mica / DComp).", [d[0] + 24.0, d[1] + 56.0, d[2] - 24.0, d[1] + 90.0], 11.0, 400, DIM, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+                let m3 = [d[0] + 24.0, d[1] + 96.0, d[2] - 24.0, d[1] + 152.0];
+                ui.round(m3, 3.0, ARKE_WARN_BG, ARKE_WARN_BORDER);
+                ui.text("M3 — RECOMMENDED: RETRY WITH ARKE_NO_MICA=1", [m3[0] + 10.0, m3[1] + 5.0, m3[2] - 10.0, m3[1] + 21.0], 10.5, 700, ARKE_WARN_INK, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+                ui.text("Fixes blank, black, or flickering windows caused by Windows 11 Mica / DirectComposition swap chains while keeping hardware acceleration.", [m3[0] + 10.0, m3[1] + 21.0, m3[2] - 10.0, m3[3] - 3.0], 10.0, 400, TEXT, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+                let m2 = [d[0] + 24.0, d[1] + 160.0, d[2] - 24.0, d[1] + 226.0];
+                ui.round(m2, 3.0, ARKE_INFO_BG, ARKE_INFO_BORDER);
+                ui.text("M2 — AUTOMATIC IMPLICIT WARP FALLBACK", [m2[0] + 10.0, m2[1] + 5.0, m2[2] - 10.0, m2[1] + 21.0], 10.5, 700, ARKE_INFO_INK, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+                ui.text("If adapter 0 rejects D3D11 FL 10_1+ or StructuredBuffer, GPUI automatically falls back to Microsoft Basic Render Driver (WARP, software). Note: Arke has no built-in ARKE_FORCE_WARP env var; scrolling may be slower under WARP.", [m2[0] + 10.0, m2[1] + 21.0, m2[2] - 10.0, m2[3] - 3.0], 10.0, 400, TEXT, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+                let m4 = [d[0] + 24.0, d[1] + 234.0, d[2] - 24.0, d[1] + 300.0];
+                ui.round(m4, 3.0, BG, BORDER);
+                ui.text("M4 — IF STILL BLANK OR DXGI_ERROR_DEVICE_REMOVED", [m4[0] + 10.0, m4[1] + 5.0, m4[2] - 10.0, m4[1] + 21.0], 10.5, 700, TEXT, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+                ui.text("1. Open dxcpl.exe, add arke.exe to Scope List, and check Force WARP. 2. Or in VirtualBox, disable 3D acceleration (3D acceleration off / --accelerate3d off) to force software WARP rendering.", [m4[0] + 10.0, m4[1] + 21.0, m4[2] - 10.0, m4[3] - 3.0], 10.0, 400, DIM, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+                let logc = [d[0] + 24.0, d[1] + 308.0, d[2] - 24.0, d[1] + 366.0];
+                ui.round(logc, 3.0, BG, BORDER);
+                ui.text(r"DIAGNOSTIC LOG: %LOCALAPPDATA%\Arke\arke.log", [logc[0] + 10.0, logc[1] + 6.0, logc[2] - 10.0, logc[1] + 24.0], 10.5, 700, TEXT, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+                ui.text("Optional verbose trace: set RUST_LOG=gpui_windows=debug before launch.", [logc[0] + 10.0, logc[1] + 26.0, logc[2] - 10.0, logc[3] - 6.0], 10.5, 400, DIM, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+                arke_dialog_button(&ui, cta1, i18n::tables::extra("Open Official Release", "Open Official Release"), 1, hot(ID_ARKE_CTA1));
+                arke_dialog_button(&ui, cta2, i18n::tables::extra("Open arke.log", "Open arke.log"), 1, hot(ID_ARKE_CTA2));
+                arke_dialog_button(&ui, cta3, i18n::tables::extra("Retry without Mica", "Retry without Mica"), 0, hot(ID_ARKE_CTA3));
+            }
+            ArkeDialogKind::IntegrityError => {
+                ui.shape([d[0], d[1], d[2], d[1] + 3.0], 0.0, argb(BAD, 255));
+                ui.text(i18n::tables::extra("Arke verification failed", "Arke verification failed"), [d[0] + 24.0, d[1] + 22.0, d[0] + 340.0, d[1] + 50.0], 16.0, 600, TEXT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                let chip = [d[0] + 348.0, d[1] + 27.0, d[0] + 496.0, d[1] + 45.0];
+                ui.round(chip, 9.0, ARKE_ERR_BG, ARKE_ERR_BORDER);
+                ui.text("BLOCKED · NOT INSTALLED", chip, 9.5, 700, ARKE_ERR_INK, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                // Normal error text on PANEL `#282828` MUST use `BAD_TEXT_PANEL` (`#FF6961`, `5.23:1`)
+                ui.text("Security check blocked installation of arke-0.13.2.exe.", [d[0] + 24.0, d[1] + 58.0, d[2] - 24.0, d[1] + 74.0], 12.0, 600, BAD_TEXT_PANEL, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+                ui.text("The downloaded or local file did not match the pinned official digest or Koimsurai Minisign signature. It may be corrupted, tampered, or unofficial.", [d[0] + 24.0, d[1] + 78.0, d[2] - 24.0, d[1] + 108.0], 11.0, 400, DIM, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+                let box4 = [d[0] + 24.0, d[1] + 114.0, d[2] - 24.0, d[1] + 248.0];
+                ui.round(box4, 3.0, BG, BORDER);
+                let rep = last_verify_report();
+                let layers = [
+                    ("1. Pinned SHA-256 (b502eac7…)", rep.as_ref().is_some_and(|r| r.sha256_ok)),
+                    ("2. Minisign Ed25519 / BLAKE2b-512 (allow_legacy=false)", rep.as_ref().is_some_and(|r| r.minisig_ok)),
+                    ("3. Trusted comment file:arke-0.13.2.exe", rep.as_ref().is_some_and(|r| r.file_ok)),
+                    ("4. Trusted comment version:0.13.2", rep.as_ref().is_some_and(|r| r.version_ok)),
+                ];
+                for (idx, (lbl, pass)) in layers.iter().enumerate() {
+                    let ly = box4[1] + 14.0 + idx as f32 * 28.0;
+                    ui.text(lbl, [box4[0] + 12.0, ly, box4[2] - 78.0, ly + 22.0], 11.0, 400, TEXT, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+                    let pill = [box4[2] - 68.0, ly + 2.0, box4[2] - 12.0, ly + 20.0];
+                    if *pass {
+                        ui.round(pill, 9.0, ARKE_OK_BG, ARKE_OK_BORDER);
+                        ui.text("PASS", pill, 10.0, 700, ARKE_OK_INK, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    } else {
+                        ui.round(pill, 9.0, ARKE_ERR_BG, ARKE_ERR_BORDER);
+                        ui.text("FAIL", pill, 10.0, 700, ARKE_ERR_INK, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    }
+                }
+                let safe_c = [d[0] + 24.0, d[1] + 258.0, d[2] - 24.0, d[1] + 314.0];
+                ui.round(safe_c, 3.0, ARKE_OK_BG, ARKE_OK_BORDER);
+                ui.text("NO CHANGES MADE TO YOUR SYSTEM", [safe_c[0] + 10.0, safe_c[1] + 5.0, safe_c[2] - 10.0, safe_c[1] + 21.0], 10.5, 700, ARKE_OK_INK, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+                ui.text(r"Deleted staging folder %ProgramFiles%\WinRust\staging-<pid>\ without executing the file. Windows Explorer and folder bindings stay untouched.", [safe_c[0] + 10.0, safe_c[1] + 22.0, safe_c[2] - 10.0, safe_c[3] - 4.0], 10.5, 400, TEXT, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+                let clone_c = [d[0] + 24.0, d[1] + 323.0, d[2] - 24.0, d[1] + 369.0];
+                ui.round(clone_c, 3.0, ARKE_ERR_BG, ARKE_ERR_BORDER);
+                ui.text("ONLY USE: github.com/Koimsurai/Arke/releases", [clone_c[0] + 10.0, clone_c[1] + 5.0, clone_c[2] - 10.0, clone_c[1] + 21.0], 10.5, 700, ARKE_ERR_INK, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+                ui.text("Blocked fake sites: arke-explorer.com and github.com/arke-file-explorer.", [clone_c[0] + 10.0, clone_c[1] + 22.0, clone_c[2] - 10.0, clone_c[3] - 4.0], 10.5, 400, TEXT, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+                arke_dialog_button(&ui, cta1, i18n::tables::extra("Keep Windows Explorer", "Keep Windows Explorer"), 1, hot(ID_ARKE_CTA1));
+                arke_dialog_button(&ui, cta2, i18n::tables::extra("Browse Companion Folder", "Browse Companion Folder"), 1, hot(ID_ARKE_CTA2));
+                arke_dialog_button(&ui, cta3, i18n::tables::extra("Retry", "Retry"), 0, hot(ID_ARKE_CTA3));
+            }
+            ArkeDialogKind::OfflineMissing => {
+                ui.shape([d[0], d[1], d[2], d[1] + 3.0], 0.0, argb(ARKE_WARN_INK, 255));
+                ui.text(i18n::tables::extra("Arke package not found", "Arke package not found"), [d[0] + 24.0, d[1] + 22.0, d[0] + 364.0, d[1] + 50.0], 16.0, 600, TEXT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                let chip = [d[0] + 376.0, d[1] + 27.0, d[0] + 496.0, d[1] + 45.0];
+                ui.round(chip, 9.0, ARKE_WARN_BG, ARKE_WARN_BORDER);
+                ui.text("MISSING PAYLOAD", chip, 10.0, 700, ARKE_WARN_INK, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                ui.text("WinRust could not reach GitHub Releases or find the Arke v0.13.2 files. Because Arke is AGPL-3.0-only (56,566,272 B), it is not embedded inside plugin-launcher.exe. Connect to the internet or pick a companion folder.", [d[0] + 24.0, d[1] + 58.0, d[2] - 24.0, d[1] + 106.0], 11.0, 400, DIM, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+                let files_c = [d[0] + 24.0, d[1] + 114.0, d[2] - 24.0, d[1] + 220.0];
+                ui.round(files_c, 3.0, BG, BORDER);
+                ui.text("REQUIRED COMPANION FILES", [files_c[0] + 10.0, files_c[1] + 6.0, files_c[2] - 10.0, files_c[1] + 22.0], 10.5, 700, TEXT, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+                ui.text("• arke-0.13.2.exe (56,566,272 B · SHA-256 b502eac7…)\n• arke-0.13.2.exe.minisig (284 B · Ed25519 / BLAKE2b-512)\n• LICENSE, NOTICE, THIRD_PARTY_NOTICES.md, THIRD_PARTY_LICENSES.md, SOURCE_OFFER.txt", [files_c[0] + 10.0, files_c[1] + 26.0, files_c[2] - 10.0, files_c[3] - 6.0], 10.5, 400, DIM, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+                let steps_c = [d[0] + 24.0, d[1] + 230.0, d[2] - 24.0, d[1] + 326.0];
+                ui.round(steps_c, 3.0, ARKE_INFO_BG, ARKE_INFO_BORDER);
+                ui.text("HOW TO INSTALL OFFLINE (SEC-03 SAFE)", [steps_c[0] + 10.0, steps_c[1] + 6.0, steps_c[2] - 10.0, steps_c[1] + 22.0], 10.5, 700, ARKE_INFO_INK, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+                ui.text(r"1. Download arke-0.13.2.exe and arke-0.13.2.exe.minisig from github.com/Koimsurai/Arke/releases/tag/v0.13.2 (never clone sites). 2. Click Browse Companion Folder. WinRust copies files to admin-only staging and runs all 4 checks before moving to %ProgramFiles%\WinRust-Arke\.", [steps_c[0] + 10.0, steps_c[1] + 24.0, steps_c[2] - 10.0, steps_c[3] - 6.0], 10.5, 400, TEXT, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+                ui.text("Offline distribution bundles must also keep LICENSE, NOTICE, THIRD_PARTY_* and SOURCE_OFFER.txt (AGPL-3.0-only §6 / LIC-07, LIC-08).", [d[0] + 24.0, d[1] + 334.0, d[2] - 24.0, d[1] + 372.0], 10.5, 400, DIM, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+                arke_dialog_button(&ui, cta1, i18n::tables::extra("Keep Windows Explorer", "Keep Windows Explorer"), 1, hot(ID_ARKE_CTA1));
+                arke_dialog_button(&ui, cta2, i18n::tables::extra("Browse Companion Folder", "Browse Companion Folder"), 1, hot(ID_ARKE_CTA2));
+                arke_dialog_button(&ui, cta3, i18n::tables::extra("Retry", "Retry"), 0, hot(ID_ARKE_CTA3));
+            }
+        }
+        for (cid, cbox) in [(ID_ARKE_CTA1, cta1), (ID_ARKE_CTA2, cta2), (ID_ARKE_CTA3, cta3)] {
+            if FOCUS_ID.get() == Some(cid) {
+                draw_focus_ring(&ui, cbox, 3.0);
+            }
+        }
     }
 
     // settings panel of a plugin (topbar: OneDrive switch, which shell)
@@ -702,14 +1176,39 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
         ui.shape([group[0] + 16.0, group[1] + 64.0, group[2], group[1] + 64.0 + hair], 0.0, argb(rgb(72, 72, 74), 255));
         let rows = [
             (t!("Скрыть значок OneDrive", "Hide the OneDrive icon", ja: "OneDrive アイコンを隠す", pt: "Ocultar o ícone do OneDrive", zh: "隐藏 OneDrive 图标", es: "Ocultar el ícono de OneDrive", de: "OneDrive-Symbol ausblenden", fr: "Masquer l’icône OneDrive", tr: "OneDrive simgesini gizle", tw: "隱藏 OneDrive 圖示"), t!("Синхронизация продолжает работать", "Sync keeps working", ja: "同期は引き続き動作します", pt: "A sincronização continua funcionando", zh: "同步功能仍可正常使用", es: "La sincronización sigue funcionando", de: "Die Synchronisierung läuft weiter", fr: "La synchronisation continue de fonctionner", tr: "Eşitleme çalışmaya devam eder", tw: "同步處理功能仍可正常運作"), od_hidden(), switch_box(w)),
-            (t!("Заменить Проводник", "Replace Explorer", ja: "エクスプローラーを置き換える", pt: "Substituir o Explorer", zh: "替换资源管理器", es: "Reemplazar el Explorador", de: "Explorer ersetzen", fr: "Remplacer l’Explorateur", tr: "Explorer'ın yerini al", tw: "替換檔案總管"), t!("Оболочкой становится rust-explorer", "rust-explorer becomes the shell", ja: "rust-explorer がシェルになります", pt: "O rust-explorer passa a ser o shell", zh: "rust-explorer 将成为外壳", es: "rust-explorer pasa a ser el shell", de: "rust-explorer wird zur Shell", fr: "rust-explorer devient l’environnement de bureau", tr: "rust-explorer sistem kabuğu olur", tw: "rust-explorer 將成為系統殼層"), explorer_idx().is_some_and(|e| SELECTED[e].load(Relaxed)), shell_switch_box(w)),
+            (t!("Заменить Проводник", "Replace Explorer", ja: "エクスプローラーを置き換える", pt: "Substituir o Explorer", zh: "替换资源管理器", es: "Reemplazar el Explorador", de: "Explorer ersetzen", fr: "Remplacer l’Explorateur", tr: "Explorer'ın yerini al", tw: "替換檔案總管"), t!("Arke + rs-desktop станут оболочкой (выход/вход)", "Arke + rs-desktop become the shell (sign out/in)", ja: "Arke + rs-desktop がシェルになります (サインアウト/再サインイン)", pt: "Arke + rs-desktop viram o shell (sair/entrar)", zh: "Arke + rs-desktop 将成为外壳（需注销重登）", es: "Arke + rs-desktop serán el shell (cerrar/iniciar sesión)", de: "Arke + rs-desktop werden zur Shell (Ab-/Anmelden)", fr: "Arke + rs-desktop deviennent le shell (déconnexion/reconnexion)", tr: "Arke + rs-desktop sistem kabuğu olur (oturumu kapat/aç)", tw: "Arke + rs-desktop 將成為殼層（需登出重登）"), explorer_idx().is_some_and(|e| SELECTED[e].load(Relaxed)), shell_switch_box(w)),
         ];
         for (k, (name, note, on, sw)) in rows.into_iter().enumerate() {
             let t = group[1] + k as f32 * 64.0;
             ui.text(name, [group[0] + 16.0, t + 12.0, sw[0] - 12.0, t + 32.0], 14.0, 500, TEXT, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            ui.text(note, [group[0] + 16.0, t + 32.0, sw[0] - 12.0, t + 52.0], 12.0, 400, DIM, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+            ui.text(note, [group[0] + 16.0, t + 32.0, sw[0] - 12.0, t + 52.0], 12.0, 400, SUB_INNER, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
             switch(&ui, sw, on, false);
         }
+        let bar_ready = topbar_settings_ready();
+        let cfg_caption = i18n::tables::extra(
+            "MacDock configuration",
+            t!("Настройка MacDock", "MacDock configuration", ja: "MacDock の設定", pt: "Configuração do MacDock", zh: "MacDock 配置"),
+        );
+        ui.text(cfg_caption, [d[0] + 24.0, d[1] + 216.0, d[2] - 24.0, d[1] + 236.0], 12.0, 700, DIM, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+        let macdock_label = i18n::tables::extra(
+            "Open MacDock Settings…",
+            t!("Открыть настройки MacDock…", "Open MacDock Settings…", ja: "MacDock 設定を開く…", pt: "Abrir Configurações do MacDock…", zh: "打开 MacDock 设置…"),
+        );
+        let macdock_upper = macdock_label.to_uppercase();
+        let macdock_box = open_macdock_box_for_width(w, ui.width(&macdock_upper, 12.0, 600));
+        OPEN_MACDOCK_RECT.set(macdock_box);
+        button_sized(&ui, macdock_box, macdock_label, if bar_ready { 1 } else { 3 }, bar_ready && hot(ID_OPEN_MACDOCK), 12.0);
+        let macdock_helper = i18n::tables::extra(
+            "Opens Liquid Glass, Dock size, Menu Bar & Spotlight hotkey settings via topbar.exe --settings. Disabled until topbar is installed.",
+            t!(
+                "Открывает настройки Liquid Glass, размера дока, строки меню и горячей клавиши Spotlight через topbar.exe --settings. Недоступно до установки topbar.",
+                "Opens Liquid Glass, Dock size, Menu Bar & Spotlight hotkey settings via topbar.exe --settings. Disabled until topbar is installed.",
+                ja: "topbar.exe --settings から Liquid Glass、ドックサイズ、メニューバー、Spotlight ホットキーを設定します。topbar 導入前は利用できません。",
+                pt: "Abre as configurações de Liquid Glass, tamanho do Dock, Barra de Menus e atalho do Spotlight via topbar.exe --settings. Desativado até o topbar ser instalado.",
+                zh: "通过 topbar.exe --settings 打开 Liquid Glass、程序坞大小、菜单栏和 Spotlight 快捷键设置。安装 topbar 前不可用。"
+            ),
+        );
+        ui.text(macdock_helper, [d[0] + 24.0, d[1] + 284.0, d[2] - 24.0, d[1] + 329.0], 12.0, 400, DIM, DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS);
         button(&ui, closeb, t!("Готово", "Done", ja: "完了", pt: "Concluído", zh: "完成", es: "Listo", de: "Fertig", fr: "Terminé", tr: "Tamamlandı", tw: "完成"), 0, hot(ID_CANCEL));
     }
 
@@ -721,7 +1220,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     EndPaint(hwnd, &ps);
 }
 
-// ---------- window ----------
+// Window event loop & hit-testing
 
 /// What a confirmed dialog runs.
 #[derive(Clone, Copy)]
@@ -735,6 +1234,7 @@ pub(crate) struct Dialog {
     ok: String,
     danger: bool,
     act: Act,
+    arke_mode: ArkeConfirmMode,
 }
 thread_local! { pub(crate) static DIALOG: std::cell::RefCell<Option<Dialog>> = const { std::cell::RefCell::new(None) }; }
 
@@ -746,9 +1246,32 @@ pub(crate) unsafe fn hit(hwnd: HWND, lp: isize) -> Option<usize> {
     GetClientRect(hwnd, &mut rc);
     let w = rc.right as f32 / s;
     let inside = |b: Box4| x >= b[0] * s && x <= b[2] * s && y >= b[1] * s && y <= b[3] * s;
+    if let Some(ak) = ARKE_DIALOG.get() {
+        let (_, cta1, cta2, cta3) = arke_dialog_cta_boxes(w, ak);
+        return if inside(cta1) {
+            Some(ID_ARKE_CTA1)
+        } else if inside(cta2) {
+            Some(ID_ARKE_CTA2)
+        } else if inside(cta3) {
+            Some(ID_ARKE_CTA3)
+        } else {
+            None
+        };
+    }
     if SETTINGS.get().is_some() {
         let (_, _, closeb) = dialog_boxes(w);
-        return if inside(switch_box(w)) { Some(ID_SWITCH) } else if inside(shell_switch_box(w)) { Some(ID_SHELL) } else if inside(closeb) { Some(ID_CANCEL) } else { None };
+        let bar_ready = topbar_settings_ready();
+        return if inside(switch_box(w)) {
+            Some(ID_SWITCH)
+        } else if inside(shell_switch_box(w)) {
+            Some(ID_SHELL)
+        } else if bar_ready && inside(OPEN_MACDOCK_RECT.get()) {
+            Some(ID_OPEN_MACDOCK)
+        } else if inside(closeb) {
+            Some(ID_CANCEL)
+        } else {
+            None
+        };
     }
     if DIALOG.with_borrow(|d| d.is_some()) {
         let (_, cancel, ok) = dialog_boxes(w);
@@ -760,7 +1283,7 @@ pub(crate) unsafe fn hit(hwnd: HWND, lp: isize) -> Option<usize> {
     if inside(lang_box(w)) {
         return Some(ID_LANG);
     }
-    if update::NEWER.lock().unwrap().is_some() && inside(update_box(w)) {
+    if update::NEWER.lock().unwrap_or_else(|e| e.into_inner()).is_some() && inside(update_box(w)) {
         return Some(ID_UPDATE);
     }
     let n_inst = rows().any(|i| INSTALLED[i].load(Relaxed));
@@ -795,6 +1318,24 @@ pub(crate) unsafe fn hit(hwnd: HWND, lp: isize) -> Option<usize> {
             (inside(primary_box()) && !(diff() == (vec![], vec![]) && !n_inst)).then_some(ID_MAIN)
         }
         3 => {
+            let results = RESULTS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let ok = MSG.lock().unwrap_or_else(|e| e.into_inner()).1;
+            let arke_ok = results.iter().any(|(i, inst, err)| *inst && err.is_none() && is_arke_plugin(PLUGINS[*i].name));
+            let arke_failed = results.iter().any(|(i, _, err)| err.is_some() && is_arke_plugin(PLUGINS[*i].name));
+            if ok && arke_ok && !GPU_BANNER_DISMISSED.get() {
+                if inside([X0 + 276.0, 493.0, X0 + 392.0, 519.0]) {
+                    return Some(ID_BANNER_RETRY);
+                }
+                if inside([X0 + 398.0, 493.0, X0 + 486.0, 519.0]) {
+                    return Some(ID_BANNER_LOG);
+                }
+                if inside([X0 + 492.0, 493.0, X1 - 6.0, 519.0]) {
+                    return Some(ID_BANNER_DISMISS);
+                }
+            }
+            if !ok && arke_failed && inside([X0, 442.0, X0 + 210.0, 476.0]) {
+                return Some(ID_ARKE_OPEN_DIAG);
+            }
             if inside(back_box()) {
                 return Some(ID_BACK);
             }
@@ -810,8 +1351,8 @@ pub(crate) fn start(hwnd: HWND, which: usize, job: impl FnOnce() -> Result<Strin
     JOB.store(which, Relaxed);
     BUSY.store(true, Relaxed);
     REMOVING_ALL.set(which == PLUGINS.len());
-    RESULTS.lock().unwrap().clear();
-    MSG.lock().unwrap().0.clear();
+    RESULTS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    MSG.lock().unwrap_or_else(|e| e.into_inner()).0.clear();
     HOVER.set(None);
     PAGE.set(2);
     unsafe {
@@ -820,7 +1361,7 @@ pub(crate) fn start(hwnd: HWND, which: usize, job: impl FnOnce() -> Result<Strin
     }
     let h = hwnd as isize;
     thread::spawn(move || {
-        *MSG.lock().unwrap() = match job() {
+        *MSG.lock().unwrap_or_else(|e| e.into_inner()) = match job() {
             Ok(m) => (m, true),
             Err(e) => (tf!("Ошибка: {e}", "Error: {e}", ja: "エラー: {e}", pt: "Erro: {e}", zh: "错误：{e}", de: "Fehler: {e}", fr: "Erreur : {e}", tr: "Hata: {e}", tw: "錯誤：{e}"), false),
         };
@@ -834,6 +1375,21 @@ pub(crate) fn start(hwnd: HWND, which: usize, job: impl FnOnce() -> Result<Strin
 pub(crate) unsafe fn finished(hwnd: HWND) {
     KillTimer(hwnd, 1);
     PAGE.set(3);
+    GPU_BANNER_DISMISSED.set(false);
+    // Surface M-D7 integrity/offline dialog automatically when an Arke install fails
+    let arke_err = RESULTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find_map(|(i, inst, err)| (*inst && is_arke_plugin(PLUGINS[*i].name)).then_some(err.as_ref()).flatten().cloned());
+    if let Some(e) = arke_err {
+        let lower = e.to_ascii_lowercase();
+        if lower.contains("missing") || lower.contains("not found") || lower.contains("download") {
+            ARKE_DIALOG.set(Some(ArkeDialogKind::OfflineMissing));
+        } else if lower.contains("verification") || lower.contains("minisig") || lower.contains("sha-256") || lower.contains("tamper") || lower.contains("impersonat") {
+            ARKE_DIALOG.set(Some(ArkeDialogKind::IntegrityError));
+        }
+    }
     InvalidateRect(hwnd, null(), 0);
 }
 
@@ -853,7 +1409,7 @@ pub(crate) fn apply(h: isize) -> Result<String, String> {
 }
 
 fn apply_steps(h: isize, steps: Vec<(usize, bool)>, update: bool) -> Result<String, String> {
-    *STEPS.lock().unwrap() = steps.clone();
+    *STEPS.lock().unwrap_or_else(|e| e.into_inner()) = steps.clone();
     let (mut added, mut removed, mut failed, mut warned) = (Vec::new(), Vec::new(), Vec::new(), false);
     for (i, install) in steps {
         JOB.store(i, Relaxed);
@@ -861,18 +1417,18 @@ fn apply_steps(h: isize, steps: Vec<(usize, bool)>, update: bool) -> Result<Stri
         let r = if install { install_plugin(i) } else { uninstall_plugin(i) };
         match r {
             Ok(_) => {
-                warned |= !WARN.lock().unwrap().is_empty(); // each step clears the list first
+                warned |= !WARN.lock().unwrap_or_else(|e| e.into_inner()).is_empty(); // each step clears the list first
                 if install { added.push(PLUGINS[i].name) } else { removed.push(PLUGINS[i].name) }
-                RESULTS.lock().unwrap().push((i, install, None));
+                RESULTS.lock().unwrap_or_else(|e| e.into_inner()).push((i, install, None));
             }
             Err(e) => {
                 failed.push(format!("{}: {e}", PLUGINS[i].name));
-                RESULTS.lock().unwrap().push((i, install, Some(e)));
+                RESULTS.lock().unwrap_or_else(|e| e.into_inner()).push((i, install, Some(e)));
             }
         }
         refresh();
     }
-    STEPS.lock().unwrap().clear();
+    STEPS.lock().unwrap_or_else(|e| e.into_inner()).clear();
     let mut done = vec![];
     if !added.is_empty() {
         done.push(format!("{} {}", if update { t!("Обновлено:", "Updated:", ja: "更新:", pt: "Atualizados:", zh: "已更新：", es: "Actualizado:", de: "Aktualisiert:", fr: "Mis à jour :", tr: "Güncellendi:", tw: "已更新：") } else { t!("Установлено:", "Installed:", ja: "インストール:", pt: "Instalados:", zh: "已安装：", es: "Instalado:", de: "Installiert:", fr: "Installé :", tr: "Yüklendi:", tw: "已安裝：") }, added.join(", ")));
@@ -894,13 +1450,59 @@ fn locked(i: usize) -> bool {
 }
 
 pub(crate) unsafe fn ask(hwnd: HWND, d: Dialog) {
+    let default_focus = if d.danger || d.arke_mode == ArkeConfirmMode::ShellR4 {
+        Some(ID_CANCEL)
+    } else {
+        Some(ID_OK)
+    };
+    FOCUS_ID.set(default_focus);
     DIALOG.set(Some(d));
     HOVER.set(None);
     InvalidateRect(hwnd, null(), 0);
 }
 
+fn browse_companion_folder_async(hwnd: HWND) {
+    let h = hwnd as isize;
+    thread::spawn(move || {
+        // Use a non-blocking FolderBrowserDialog helper via PowerShell STA; selected files are always
+        // copied into admin-only staging `%ProgramFiles%\WinRust\staging-<pid>\` by `with_verified_arke` (`SEC-03`).
+        let ps_cmd = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = 'Select Arke v0.13.2 companion folder'; if ($d.ShowDialog() -eq 'OK') { Write-Output $d.SelectedPath }";
+        let picked = Command::new("powershell.exe")
+            .args(["-NoProfile", "-STA", "-Command", ps_cmd])
+            .creation_flags(0x0800_0000)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty());
+        if let Some(dir) = picked {
+            set_companion_bundle_dir(Some(PathBuf::from(&dir)));
+            let code = match probe_companion_status() {
+                ArkeCompanionStatus::VerifiedReady(_) => 1u8,
+                ArkeCompanionStatus::MissingPayload => 2u8,
+                ArkeCompanionStatus::OnlineOnly => 0u8,
+            };
+            ARKE_PROBE_STATE.store(code, Relaxed);
+        }
+        unsafe { PostMessageW(h as HWND, WM_ARKE_BROWSE_DONE, 0, 0) };
+    });
+}
+
+fn open_arke_log_safe() {
+    let log = arke_log_path();
+    if log.is_file() {
+        let _ = Command::new("notepad.exe").arg(&log).spawn();
+    } else {
+        *MSG.lock().unwrap_or_else(|e| e.into_inner()) = (
+            format!("arke.log not created yet ({})", log.display()),
+            false,
+        );
+    }
+}
+
 pub(crate) unsafe fn close_dialog(hwnd: HWND, run: bool) {
     let Some(d) = DIALOG.take() else { return };
+    FOCUS_ID.set(None);
     HOVER.set(None);
     InvalidateRect(hwnd, null(), 0);
     if !run {
@@ -916,16 +1518,70 @@ pub(crate) unsafe fn close_dialog(hwnd: HWND, run: bool) {
 }
 
 pub(crate) unsafe fn click(hwnd: HWND, id: usize) {
+    if let Some(ak) = ARKE_DIALOG.get() {
+        match (ak, id) {
+            (ArkeDialogKind::GpuFallback, ID_ARKE_CTA1) => {
+                // Hardcoded official allowlist URL only (`LIC-04` / `M-D7`)
+                let _ = Command::new("explorer.exe").arg(ARKE_RELEASE_PAGE_URL).spawn();
+            }
+            (ArkeDialogKind::GpuFallback, ID_ARKE_CTA2) => {
+                open_arke_log_safe();
+                InvalidateRect(hwnd, null(), 0);
+            }
+            (ArkeDialogKind::GpuFallback, ID_ARKE_CTA3) => {
+                let _ = launch_arke_no_mica(None);
+                ARKE_DIALOG.set(None);
+                InvalidateRect(hwnd, null(), 0);
+            }
+            (ArkeDialogKind::IntegrityError | ArkeDialogKind::OfflineMissing, ID_ARKE_CTA1) => {
+                ARKE_DIALOG.set(None);
+                FOCUS_ID.set(None);
+                InvalidateRect(hwnd, null(), 0);
+            }
+            (ArkeDialogKind::IntegrityError | ArkeDialogKind::OfflineMissing, ID_ARKE_CTA2) => {
+                browse_companion_folder_async(hwnd);
+            }
+            (ArkeDialogKind::IntegrityError | ArkeDialogKind::OfflineMissing, ID_ARKE_CTA3) => {
+                ARKE_DIALOG.set(None);
+                FOCUS_ID.set(None);
+                let h = hwnd as isize;
+                start(hwnd, STARTING, move || apply(h));
+            }
+            _ => {}
+        }
+        return;
+    }
     if SETTINGS.get().is_some() {
         if id == ID_SWITCH {
             if let Err(e) = set_od_hidden(!od_hidden()) {
-                *MSG.lock().unwrap() = (tf!("Ошибка: {e}", "Error: {e}", ja: "エラー: {e}", pt: "Erro: {e}", zh: "错误：{e}", de: "Fehler: {e}", fr: "Erreur : {e}", tr: "Hata: {e}", tw: "錯誤：{e}"), false);
+                *MSG.lock().unwrap_or_else(|e| e.into_inner()) = (tf!("Ошибка: {e}", "Error: {e}", ja: "エラー: {e}", pt: "Erro: {e}", zh: "错误：{e}", de: "Fehler: {e}", fr: "Erreur : {e}", tr: "Hata: {e}", tw: "錯誤：{e}"), false);
             }
         } else if id == ID_SHELL {
             if let Some(e) = explorer_idx() {
                 let on = !SELECTED[e].fetch_xor(true, Relaxed);
                 if let Some((other, v)) = linked(PLUGINS[e].name, on) {
                     PLUGINS.iter().position(|p| p.name == other).inspect(|&o| SELECTED[o].store(v, Relaxed));
+                }
+            }
+        } else if id == ID_OPEN_MACDOCK {
+            if topbar_settings_ready() {
+                let exe = bar_dir().join("topbar.exe");
+                if let Err(e) = Command::new(&exe).arg("--settings").creation_flags(0x0800_0000).spawn() {
+                    *MSG.lock().unwrap_or_else(|e| e.into_inner()) = (
+                        tf!(
+                            "Не удалось открыть настройки MacDock: {e}",
+                            "Could not open MacDock Settings: {e}",
+                            ja: "MacDock 設定を開けませんでした: {e}",
+                            pt: "Não foi possível abrir as Configurações do MacDock: {e}",
+                            zh: "无法打开 MacDock 设置：{e}",
+                            es: "No se pudo abrir la configuración de MacDock: {e}",
+                            de: "MacDock-Einstellungen konnten nicht geöffnet werden: {e}",
+                            fr: "Impossible d’ouvrir les paramètres MacDock : {e}",
+                            tr: "MacDock Ayarları açılamadı: {e}",
+                            tw: "無法開啟 MacDock 設定：{e}"
+                        ),
+                        false,
+                    );
                 }
             }
         } else if id == ID_CANCEL {
@@ -956,9 +1612,11 @@ pub(crate) unsafe fn click(hwnd: HWND, id: usize) {
             repaint();
         }
         (0, ID_MAIN) if INSTALL_MODE.get() == ID_CUSTOM => {
-            MSG.lock().unwrap().0.clear();
+            MSG.lock().unwrap_or_else(|e| e.into_inner()).0.clear();
             PAGE.set(1);
+            FOCUS_ID.set(None);
             HOVER.set(None);
+            trigger_arke_companion_probe(hwnd);
             repaint();
         }
         (0, ID_MAIN) if INSTALL_MODE.get() == ID_SAFE => {
@@ -980,7 +1638,7 @@ pub(crate) unsafe fn click(hwnd: HWND, id: usize) {
             // its own process: the trial outlives this window and always puts the taskbar back
             match env::current_exe().and_then(|e| Command::new(e).arg("try").spawn()) {
                 Ok(_) => { ShowWindow(hwnd, SW_MINIMIZE); }
-                Err(e) => *MSG.lock().unwrap() = (tf!("Ошибка: {e}", "Error: {e}", ja: "エラー: {e}", pt: "Erro: {e}", zh: "错误：{e}", de: "Fehler: {e}", fr: "Erreur : {e}", tr: "Hata: {e}", tw: "錯誤：{e}"), false),
+                Err(e) => *MSG.lock().unwrap_or_else(|e| e.into_inner()) = (tf!("Ошибка: {e}", "Error: {e}", ja: "エラー: {e}", pt: "Erro: {e}", zh: "错误：{e}", de: "Fehler: {e}", fr: "Erreur : {e}", tr: "Hata: {e}", tw: "錯誤：{e}"), false),
             }
             repaint();
         }
@@ -990,6 +1648,7 @@ pub(crate) unsafe fn click(hwnd: HWND, id: usize) {
             ok: t!("Удалить всё", "Remove all", ja: "すべて削除", pt: "Remover tudo", zh: "全部移除", es: "Quitar todo", de: "Alles entfernen", fr: "Tout supprimer", tr: "Hepsini kaldır", tw: "全部移除").into(),
             danger: true,
             act: Act::Rollback,
+            arke_mode: ArkeConfirmMode::None,
         }),
         (1, ID_BACK) => {
             PAGE.set(0);
@@ -997,6 +1656,7 @@ pub(crate) unsafe fn click(hwnd: HWND, id: usize) {
             repaint();
         }
         (1, ID_GEAR) => {
+            OPEN_MACDOCK_RECT.set(open_macdock_box(WIN_W));
             SETTINGS.set(PLUGINS.iter().position(|p| p.settings));
             HOVER.set(None);
             repaint();
@@ -1022,6 +1682,7 @@ pub(crate) unsafe fn click(hwnd: HWND, id: usize) {
             ok: t!("Обновить", "Update", ja: "更新", pt: "Atualizar", zh: "更新", es: "Actualizar", de: "Aktualisieren", fr: "Mettre à jour", tr: "Güncelle", tw: "更新", ko: "업데이트").into(),
             danger: false,
             act: Act::InstallAll,
+            arke_mode: ArkeConfirmMode::None,
         }),
         (1, ID_MAIN) => {
             let (rm, add) = diff();
@@ -1036,7 +1697,7 @@ pub(crate) unsafe fn click(hwnd: HWND, id: usize) {
                 text.push_str(&tf!("Будет удалено: {} (вернутся стандартные части Windows).", "To be removed: {} (the stock Windows parts come back).", ja: "削除されるもの: {} (Windows 標準の部品が元に戻ります)。", pt: "Serão removidos: {} (as partes originais do Windows voltam).", zh: "将移除：{}（系统自带的 Windows 部件会恢复）。", es: "Se quitará: {} (vuelven las partes originales de Windows).", de: "Wird entfernt: {} (die Standardteile von Windows kommen zurück).", fr: "À supprimer : {} (les composants Windows d’origine seront restaurés).", tr: "Kaldırılacak: {} (Windows'un kendi bileşenleri geri gelir).", tw: "將移除：{}（Windows 原廠元件將會還原）。", names(&rm)));
             }
             // what the big ones change gets its own warning
-            for &i in add.iter().filter(|&&i| PLUGINS[i].name == RUST_EXPLORER || !PLUGINS[i].bulk) {
+            for &i in add.iter().filter(|&&i| should_warn_on_install(PLUGINS[i].name, PLUGINS[i].bulk)) {
                 text.push_str(&format!("\n\n{}: {}", PLUGINS[i].name, PLUGINS[i].warn.get()));
             }
             if !add.is_empty() {
@@ -1052,11 +1713,43 @@ pub(crate) unsafe fn click(hwnd: HWND, id: usize) {
             } else {
                 (t!("Применить изменения?", "Apply the changes?", ja: "変更を適用しますか?", pt: "Aplicar as alterações?", zh: "应用更改？", es: "¿Aplicar los cambios?", de: "Änderungen anwenden?", fr: "Appliquer les modifications ?", tr: "Değişiklikler uygulansın mı?", tw: "要套用變更嗎？"), t!("Применить", "Apply", ja: "適用", pt: "Aplicar", zh: "应用", es: "Aplicar", de: "Anwenden", fr: "Appliquer", tr: "Uygula", tw: "套用"), false)
             };
-            ask(hwnd, Dialog { title: title.into(), text, ok: ok.into(), danger, act: Act::InstallAll });
+            let arke_mode = if rm.is_empty() && !purge && add.len() <= 2 {
+                if add.iter().any(|&i| PLUGINS[i].name == RUST_EXPLORER) {
+                    ArkeConfirmMode::ShellR4
+                } else if add.len() == 1 && PLUGINS[add[0]].name == "rust-explorer-app" {
+                    ArkeConfirmMode::AppR3
+                } else {
+                    ArkeConfirmMode::None
+                }
+            } else {
+                ArkeConfirmMode::None
+            };
+            ask(hwnd, Dialog { title: title.into(), text, ok: ok.into(), danger, act: Act::InstallAll, arke_mode });
+        }
+        (3, ID_BANNER_RETRY) => {
+            let _ = launch_arke_no_mica(None);
+        }
+        (3, ID_BANNER_LOG) => {
+            open_arke_log_safe();
+            repaint();
+        }
+        (3, ID_BANNER_DISMISS) => {
+            GPU_BANNER_DISMISSED.set(true);
+            repaint();
+        }
+        (3, ID_ARKE_OPEN_DIAG) => {
+            let kind = if last_verify_report().is_some() {
+                ArkeDialogKind::IntegrityError
+            } else {
+                ArkeDialogKind::OfflineMissing
+            };
+            ARKE_DIALOG.set(Some(kind));
+            FOCUS_ID.set(Some(ID_ARKE_CTA1));
+            repaint();
         }
         (3, ID_BACK) => {
             reset_selection();
-            MSG.lock().unwrap().0.clear();
+            MSG.lock().unwrap_or_else(|e| e.into_inner()).0.clear();
             PAGE.set(0);
             HOVER.set(None);
             repaint();
@@ -1260,7 +1953,7 @@ pub(crate) fn lang_changed(hwnd: HWND, written: bool) {
             false,
         )
     };
-    *MSG.lock().unwrap() = (text.into(), ok);
+    *MSG.lock().unwrap_or_else(|e| e.into_inner()) = (text.into(), ok);
     unsafe { InvalidateRect(hwnd, null(), 0) };
 }
 
@@ -1290,16 +1983,82 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 click(hwnd, i);
             }
         }
+        WM_KEYDOWN if ARKE_DIALOG.get().is_some() => match wp as u16 {
+            VK_ESCAPE => {
+                ARKE_DIALOG.set(None);
+                FOCUS_ID.set(None);
+                InvalidateRect(hwnd, null(), 0);
+            }
+            VK_TAB => {
+                let order = [ID_ARKE_CTA1, ID_ARKE_CTA2, ID_ARKE_CTA3];
+                let shift = (GetKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0;
+                let next = match FOCUS_ID.get().and_then(|cur| order.iter().position(|&x| x == cur)) {
+                    Some(i) if shift => order[(i + order.len() - 1) % order.len()],
+                    Some(i) => order[(i + 1) % order.len()],
+                    None => order[0],
+                };
+                FOCUS_ID.set(Some(next));
+                InvalidateRect(hwnd, null(), 0);
+            }
+            VK_RETURN | VK_SPACE => {
+                if let Some(cid) = FOCUS_ID.get() {
+                    click(hwnd, cid);
+                }
+            }
+            _ => {}
+        },
         WM_KEYDOWN if SETTINGS.get().is_some() && wp as u16 == VK_ESCAPE => {
             SETTINGS.set(None);
+            FOCUS_ID.set(None);
             InvalidateRect(hwnd, null(), 0);
         }
         WM_KEYDOWN if DIALOG.with_borrow(|d| d.is_some()) => match wp as u16 {
             VK_ESCAPE => close_dialog(hwnd, false),
-            VK_RETURN if DIALOG.with_borrow(|d| d.as_ref().is_some_and(|d| !d.danger)) => close_dialog(hwnd, true), // a dangerous one needs the click
-
+            VK_TAB => {
+                let next = if FOCUS_ID.get() == Some(ID_CANCEL) { ID_OK } else { ID_CANCEL };
+                FOCUS_ID.set(Some(next));
+                InvalidateRect(hwnd, null(), 0);
+            }
+            VK_RETURN => {
+                let allow_ok = DIALOG.with_borrow(|d| d.as_ref().is_some_and(|d| !d.danger && d.arke_mode != ArkeConfirmMode::ShellR4));
+                if FOCUS_ID.get() == Some(ID_CANCEL) {
+                    close_dialog(hwnd, false);
+                } else if FOCUS_ID.get() == Some(ID_OK) || allow_ok {
+                    close_dialog(hwnd, true);
+                }
+            }
             _ => {}
         },
+        WM_KEYDOWN if PAGE.get() == 1 && !BUSY.load(Relaxed) => match wp as u16 {
+            VK_TAB => {
+                let mut order: Vec<usize> = vec![ID_LANG, ID_ALL];
+                for i in rows() {
+                    order.push(ID_CHECK + i);
+                    if PLUGINS[i].settings {
+                        order.push(ID_GEAR);
+                    }
+                }
+                order.push(ID_BACK);
+                order.push(ID_MAIN);
+                let shift = (GetKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0;
+                let next = match FOCUS_ID.get().and_then(|cur| order.iter().position(|&x| x == cur)) {
+                    Some(i) if shift => order[(i + order.len() - 1) % order.len()],
+                    Some(i) => order[(i + 1) % order.len()],
+                    None => order[0],
+                };
+                FOCUS_ID.set(Some(next));
+                InvalidateRect(hwnd, null(), 0);
+            }
+            VK_SPACE | VK_RETURN => {
+                if let Some(fid) = FOCUS_ID.get() {
+                    click(hwnd, fid);
+                }
+            }
+            _ => {}
+        },
+        WM_ARKE_PROBE | WM_ARKE_BROWSE_DONE => {
+            InvalidateRect(hwnd, null(), 0);
+        }
         WM_LANG_DONE => lang_changed(hwnd, wp != 0),
         WM_DONE => finished(hwnd),
         WM_TIMER if wp == 1 => {

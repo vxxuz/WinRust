@@ -1,4 +1,4 @@
-//! Shut down, restart, sleep, sign out. Used by the topbar (sleep) and the desktop's Alt+F4 box (rust-explorer).
+//! Shut down, restart, sleep, sign out. Used by the topbar (sleep) and the desktop's Alt+F4 box (rs-desktop).
 use std::{
     io,
     os::windows::process::CommandExt,

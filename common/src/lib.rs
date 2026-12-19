@@ -14,6 +14,7 @@ use std::{
 pub mod audio;
 pub mod desktop;
 pub mod eco;
+pub mod error_log;
 pub mod fg;
 pub mod files;
 pub mod journal;
@@ -57,23 +58,146 @@ pub fn wlan_api() -> bool {
     })
 }
 
-/// The installed rust-explorer.
+/// The Recycle Bin shell CLSID supported directly by `Koimsurai/Arke v0.13.2` (`ADR-005`).
+pub const RECYCLE_BIN_CLSID: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
+
+/// The installed `Koimsurai/Arke` file manager (`%ProgramFiles%\WinRust-Arke\arke.exe`, shared by `R3` and `R4`).
 pub fn file_manager() -> Option<PathBuf> {
-    std::env::var_os("ProgramFiles").map(|pf| PathBuf::from(pf).join(r"rust-explorer\rust-explorer.exe")).filter(|p| p.is_file())
+    std::env::var_os("ProgramFiles")
+        .map(|pf| PathBuf::from(pf).join(r"WinRust-Arke\arke.exe"))
+        .filter(|p| p.is_file())
 }
 
-/// Redirect Windows Explorer entry points only while the replacement is enabled.
+/// The minimal `WinRust` desktop host (`%ProgramFiles%\rust-explorer\rs-desktop.exe`, `MIT OR Apache-2.0`, `ADR-005`).
+pub fn desktop_host() -> Option<PathBuf> {
+    std::env::var_os("ProgramFiles")
+        .map(|pf| PathBuf::from(pf).join(r"rust-explorer\rs-desktop.exe"))
+        .filter(|p| p.is_file())
+}
+
+/// Pure predicate deciding whether `R4` shell replacement is installed (distinct from standalone `R3` `Arke (App)`).
+pub fn is_shell_replacement_active(
+    shell_marker: Option<u32>,
+    desktop_host_present: bool,
+    rx_snapshot_present: bool,
+) -> bool {
+    shell_marker == Some(1) || desktop_host_present || rx_snapshot_present
+}
+
+/// True only when `R4` (`Arke + rs-desktop` shell replacement) is installed — returns `false` when only standalone `R3` is present.
+pub fn shell_replacement_installed() -> bool {
+    let shell_marker = reg::get_dword(r"HKLM\SOFTWARE\plugin-launcher\arke", "Shell");
+    let rx_snapshot = reg::exists(r"HKLM\SOFTWARE\plugin-launcher\rust-explorer", Some("AutoRestartShell"))
+        || reg::exists(r"HKLM\SOFTWARE\plugin-launcher\rust-explorer", Some("AutoRestartShellAbsent"));
+    is_shell_replacement_active(shell_marker, desktop_host().is_some(), rx_snapshot)
+}
+
+/// Redirect Windows Explorer entry points only while the `R4` shell replacement is installed and enabled.
 pub fn replacement_file_manager() -> Option<PathBuf> {
-    (reg::get_dword(r"HKCU\Software\rs-shell", "ReplaceExplorer") == Some(1)).then(file_manager).flatten()
+    (reg::get_dword(r"HKCU\Software\rs-shell", "ReplaceExplorer") == Some(1) && shell_replacement_installed())
+        .then(file_manager)
+        .flatten()
 }
 
-/// "Show in folder": opens `path`'s folder with the file selected in the installed rust-explorer, else in Windows Explorer.
+fn json_escape(s: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(s.len() + 8);
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Builds the `Koimsurai/Arke v0.13.2` `--api -` JSON `open`+`select` payload for revealing `path`.
+/// Returns `None` for empty strings or root paths without a parent directory and item name.
+pub fn arke_reveal_json(path: &str) -> Option<String> {
+    let trimmed = path.trim().trim_matches('"');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let clean = if trimmed.len() > 3 {
+        trimmed.trim_end_matches(['\\', '/'])
+    } else {
+        trimmed
+    };
+    let sep = clean.rfind(['\\', '/'])?;
+    let raw_dir = &clean[..sep];
+    let name = &clean[sep + 1..];
+    if raw_dir.is_empty() || name.is_empty() {
+        return None;
+    }
+    let dir = if raw_dir.ends_with(':') {
+        format!("{raw_dir}\\")
+    } else {
+        raw_dir.to_string()
+    };
+    Some(format!(
+        "{{\"v\":1,\"cmd\":\"open\",\"path\":\"{}\",\"select\":[\"{}\"]}}",
+        json_escape(&dir),
+        json_escape(name),
+    ))
+}
+
+/// Sends an `--api -` JSON request to `exe` over stdin without flashing a console window.
+pub(crate) fn spawn_arke_api(exe: &std::path::Path, json: &str) -> bool {
+    use std::{
+        io::Write,
+        os::windows::process::CommandExt,
+        process::{Command, Stdio},
+    };
+    const NO_WINDOW: u32 = 0x0800_0000;
+    let Ok(mut child) = Command::new(exe)
+        .args(["--api", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(NO_WINDOW)
+        .spawn()
+    else {
+        error_log::log_error("arke", &format!("spawn_arke_api failed exe={}", exe.display()));
+        return false;
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(json.as_bytes());
+        let _ = stdin.write_all(b"\n");
+    }
+    true
+}
+
+/// "Show in folder": opens `path`'s folder with the item selected in `Arke` (`--api -` JSON `open`+`select`),
+/// falling back to `explorer.exe /select,"<path>"` when `Arke` is not installed.
 pub fn reveal(path: &str) {
     use std::{os::windows::process::CommandExt, process::Command};
-    let _ = match file_manager() {
-        Some(rx) => Command::new(rx).raw_arg(format!("/select,\"{path}\"")).spawn(),
-        None => Command::new("explorer.exe").raw_arg(format!("/select,\"{path}\"")).spawn(),
-    };
+    if let Some(arke) = file_manager() {
+        if let Some(json) = arke_reveal_json(path) {
+            if spawn_arke_api(&arke, &json) {
+                return;
+            }
+        }
+        let trimmed = path.trim().trim_matches('"');
+        if !trimmed.is_empty() && launch::executable_args(&arke, &[trimmed]) {
+            return;
+        }
+    }
+    let _ = Command::new("explorer.exe").raw_arg(format!("/select,\"{path}\"")).spawn();
+}
+
+/// Opens the Recycle Bin in `Arke` (`::{645FF040-5081-101B-9F08-00AA002F954E}`), falling back to Windows Explorer.
+pub fn open_recycle_bin() -> bool {
+    match file_manager() {
+        Some(arke) => launch::executable_args(&arke, &[RECYCLE_BIN_CLSID]),
+        None => launch::executable_args(std::path::Path::new("explorer.exe"), &["shell:RecycleBinFolder"]),
+    }
 }
 
 pub const THIS_PC: &str = "shell:MyComputerFolder";
@@ -83,9 +207,10 @@ pub fn is_this_pc_address(address: &str) -> bool {
         .iter().any(|known| address.eq_ignore_ascii_case(known))
 }
 
-/// Open the supported This PC address in the active replacement; leave other addresses alone.
+/// Open the supported This PC address in `Arke` (invoked with no arguments so `Arke` opens its default start view
+/// without handing `shell:MyComputerFolder` back to `explorer.exe` when `win_e_opens_arke == false`); leave other addresses alone.
 pub fn open_this_pc(address: &str) -> bool {
-    is_this_pc_address(address) && replacement_file_manager().is_some_and(|exe| launch::executable_args(&exe, &[THIS_PC]))
+    is_this_pc_address(address) && replacement_file_manager().is_some_and(|exe| launch::executable_args(&exe, &[]))
 }
 
 /// The UI languages. The Windows display language by default (English if untranslated); the choice lives in %ProgramData%\WinRust\lang.txt.
@@ -405,5 +530,39 @@ mod tests {
         assert_eq!(Lang::parse("ru"), Lang::Ru);
         assert_eq!(Lang::parse("x"), Lang::En);
         assert_eq!(Lang::Pt.next(), Lang::Zh);
+    }
+
+    #[test]
+    fn arke_reveal_json_formats_parent_and_select_with_escaping() {
+        assert_eq!(
+            super::arke_reveal_json(r"C:\Windows\notepad.exe").as_deref(),
+            Some(r#"{"v":1,"cmd":"open","path":"C:\\Windows","select":["notepad.exe"]}"#),
+        );
+        assert_eq!(
+            super::arke_reveal_json(r"C:\boot.ini").as_deref(),
+            Some(r#"{"v":1,"cmd":"open","path":"C:\\","select":["boot.ini"]}"#),
+        );
+        assert_eq!(
+            super::arke_reveal_json(r#""D:\My Folder\sub\a "quoted".txt""#).as_deref(),
+            Some(r#"{"v":1,"cmd":"open","path":"D:\\My Folder\\sub","select":["a \"quoted\".txt"]}"#),
+        );
+        assert_eq!(
+            super::arke_reveal_json(r"C:\Users\inok\Docs\").as_deref(),
+            Some(r#"{"v":1,"cmd":"open","path":"C:\\Users\\inok","select":["Docs"]}"#),
+        );
+        assert_eq!(super::arke_reveal_json(r"C:\"), None);
+        assert_eq!(super::arke_reveal_json(""), None);
+    }
+
+    #[test]
+    fn shell_replacement_predicate_distinguishes_r3_from_r4() {
+        // Standalone R3 (App=1 only): no Shell marker, no rs-desktop.exe, no RX snapshot -> false
+        assert!(!super::is_shell_replacement_active(None, false, false));
+        assert!(!super::is_shell_replacement_active(Some(0), false, false));
+        // R4 active via any R4 marker -> true
+        assert!(super::is_shell_replacement_active(Some(1), false, false));
+        assert!(super::is_shell_replacement_active(None, true, false));
+        assert!(super::is_shell_replacement_active(None, false, true));
+        assert_eq!(super::RECYCLE_BIN_CLSID, "::{645FF040-5081-101B-9F08-00AA002F954E}");
     }
 }

@@ -1,9 +1,11 @@
 # Publishes a GitHub release with a fresh WinRust.exe.
-#   release.ps1 v0.2.0 [-Notes "text"]
+#   release.ps1 v0.2.0 [-Notes "text"] [-ArkeBundleDir "path\to\arke-companion"]
 # Rebuilds everything (build-all.ps1), pushes pending changes, tags, uploads the exe.
 # For the auto-updater (src/update) it also uploads manifest.txt and manifest.sig, signed with the
 # private key in %USERPROFILE%\.winrust\update-signing.key (tools/winrust-sign). Without that key the release stops.
-param([Parameter(Mandatory)][string]$Version, [string]$Notes)
+# Arke (AGPL-3.0-only, mere aggregate) is NEVER embedded into WinRust.exe or Git; pass -ArkeBundleDir only when
+# verifying an optional offline companion bundle containing arke-0.13.2.exe + .minisig + SOURCE_OFFER.txt (LIC-07/LIC-08).
+param([Parameter(Mandatory)][string]$Version, [string]$Notes, [string]$ArkeBundleDir)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 Set-Location $root
@@ -20,6 +22,13 @@ if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }
 New-Item -ItemType Directory $dir | Out-Null
 $exe = Join-Path $dir 'WinRust.exe'
 Copy-Item "$root\target\release\plugin-launcher.exe" $exe -Force
+if ($ArkeBundleDir) {
+    $req = @('arke-0.13.2.exe', 'arke-0.13.2.exe.minisig', 'LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md', 'THIRD_PARTY_LICENSES.md', 'SOURCE_OFFER.txt')
+    foreach ($f in $req) {
+        if (-not (Test-Path (Join-Path $ArkeBundleDir $f))) { throw "Arke companion bundle missing $f (LIC-07/LIC-08)" }
+    }
+    Write-Host "Arke companion bundle verified at $ArkeBundleDir (kept separate as mere aggregate; never embedded in WinRust.exe)"
+}
 $sha = { param($p) (Get-FileHash $p -Algorithm SHA256).Hash.ToLower() }
 # manifest names are the payload.txt names; the asset gets dots for spaces (GitHub would rename it that way anyway)
 $lines = @('winrust-manifest 1', "version $Version", "$(& $sha $exe) WinRust.exe")

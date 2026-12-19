@@ -34,6 +34,8 @@
 > **请先读这里。** WinRust 会关闭 Windows 搜索、隐藏任务栏，还可以把资源管理器当作外壳关掉。exe 没有代码签名，SmartScreen 会报警。安装前会创建还原点，但仍建议先在一台备用机器或虚拟机里试。
 >
 > **请只从 [GitHub Releases](https://github.com/Lemxy/WinRust/releases) 下载。** WinRust 没有官方网站：`winrust.com` 与本项目无关。
+>
+> **可选文件管理器 Arke（`AGPL-3.0-only`）：** 勾选后，WinRust 会将 [Koimsurai/Arke v0.13.2](https://github.com/Koimsurai/Arke/releases/tag/v0.13.2) 作为独立伴侣程序（*mere aggregate*，永不内嵌于 `WinRust.exe`，经 SHA-256 + Minisign 校验，不参与 WinRust 自动更新）单独安装。上游 `arke-0.13.2.exe` 未进行 Authenticode 签名（SmartScreen 可能提示）。请仅从 `https://github.com/Koimsurai/Arke/releases` 下载 Arke — `arke-explorer.com` 与 `github.com/arke-file-explorer` 均与本项目无关。
 
 ## 安装
 
@@ -69,8 +71,8 @@ Windows 搜索是可选项：在精简过的 Windows 上（例如去掉 Windows 
 | **rust-search** | 覆盖全部 NTFS 驱动器的文件搜索，Alt+Space。配合 topbar 时 Win+R 打开它的「运行」模式：历史记录、文件夹补全（Tab）、Ctrl+Shift+Enter 以管理员身份运行。Win+S 也能打开搜索。文件结果上方有即时结果：计算器（`2+2*2`，Enter 复制）、按名称打开 Windows 工具和设置、`kill <名称>` 结束程序、你的模组里的命令。**模组商店**固定在开始菜单顶部（或输入 `mods`）：用 WinRust 模组语言写的社区模组（快捷键、搜索命令、定时器、对窗口 / 电池 / 剪贴板的响应、任务栏小组件、文本扩展；在沙盒中运行，安装前显示所需权限），经审核并签名的标有 **✓ 已审核**（[制作自己的模组](mods/README.md)） | 关闭 Windows 搜索服务、拦截 SearchHost.exe、隐藏任务栏搜索框 |
 | **rtaskmgr-win32** | 任务管理器（Ctrl+Shift+Esc 打开它） | `taskmgr.exe` 被重定向到它（系统文件本身不动）。同时装 **rs-du** 磁盘清理。**加速**页里有一批自愿开启、可逆的开关：游戏 / 工作配置文件（停止后台服务、关闭启动器或同步类应用，之后再把它们启动回来；游戏配置开启期间，占满一个核心的后台程序会进入效率模式）、清理内存备用缓存（立即，或 topbar 运行时自动）、拦截 Windows 开始菜单、小组件和「手机连接」的进程、用每周一次的 `winget upgrade` 代替第三方更新器、给构建缓存和游戏库加 Defender 排除项、更快的 NTFS（不记录最后访问时间、不用 8.3 短名）、广告拦截 hosts 文件、减少后台活动（商店应用不在后台运行、不在电脑间分享更新、启动项不再延迟），以及关闭基于虚拟化的安全性和内存完整性（游戏更快，内核防护变弱；会先询问）。**启动项**页还会列出登录/启动任务和第三方自启动服务，并给出它们各自拖慢了最近几次启动多少（用 Windows 自己的启动日志）。**什么在变慢**页显示驱动耗时（DPC/中断）、无响应的窗口、慢磁盘和启动耗时。卸载会把这一切改回去 |
 | **topbar** | Windows 11 风格的任务栏：窗口、时钟、音量、各种菜单没有资源管理器时也会弹出通知；可以隐藏搜索、任务视图和齿轮按钮；还有宽搜索框、文字大小设置和触摸键盘按钮。新选项：图标居中；每个显示器的任务栏只显示本屏窗口；多窗口点击显示预览；PrtSc 截取区域；可关闭 Alt+Tab 悬停选择和商店横幅。点击通知可查看全文，网络列表中有 VPN 按钮。 | 隐藏系统任务栏。同时装 **reshell**（快捷键：Win+Ctrl+1/2/3 和 Win+\` 切换桌面（Win+1..9 打开栏上的应用按钮）、Win+D 显示桌面、Win+I 打开设置、Win+E 打开文件管理器；栏挂了它会把任务栏找回来）、**rs-du**，以及 PowerShell 配置文件里的一段（`zoxide`、`grep`=rg、`ll`=eza、`cat`=bat；没装就什么都不做）。齿轮（或任务栏右键菜单里的**任务栏设置**）打开一个设置窗口，左侧是分区：主题与颜色（样式、栏和 WinRust 窗口的任何颜色、栏的不透明度）、已保存的外观（保存自己的一套外观并在其间切换）、位置与大小（底部 / 顶部 / 左侧 / 右侧、自动隐藏、栏、图标和文字的大小）、任务栏按钮（居中或像 Windows 10 那样靠左、开始按钮放在最左角、显示哪些按钮）、窗口与通知（吸附、平铺、每个显示器都有任务栏、Alt+Tab）、语言和重置；更改立即生效，也可以用键盘操作（方向键、Enter、Tab、Esc）。应用按钮可拖动调整顺序 另外：开始菜单按其中的文件夹对应用分组（固定的应用在上方，其余应用仍然列出）；启用宽搜索框后可直接在框中输入，结果在其上方打开；内置 CPU 和内存小组件；每个附加显示器的任务栏可以显示各自选定的托盘图标；拖动窗口时点击中键可将其移到下一个显示器。 |
-| **rust-explorer** | 带标签页的文件管理器，还有桌面左侧窗格包含回收站、WSL 和 OneDrive；可在终端 / VS Code 中打开；可选所有文件夹使用同一窗口；支持与手机互相复制文件。 | 文件夹和驱动器在它里面打开；**资源管理器不再是外壳**（topbar 出问题时它会自己回来）。全新安装时，会在能备份原值的前提下调整 InventorySvc 和 DoSvc 的启动设置，以及 svchost 分组阈值。它自带的复制引擎（SSD 上同时复制多个文件、大文件用无缓冲方式、进度显示在状态行）和右键菜单的**压缩为 ZIP**（用满所有核心）/ **解压到这里**（ZIP 和 7z），都是我们自己的 ZIP 引擎；`.zip` 像文件夹一样打开（浏览、往外复制、直接打开里面的文件）。其它程序里的「在文件夹中显示」会选中该文件（对于常见文件夹：下载、文档、桌面、图片、音乐、视频以及已固定的文件夹，即使没有打开窗口也可以）；鼠标的「后退 / 前进」键可用；右键单击桌面可以隐藏桌面图标、调整图标和文字的大小，或打开显示设置和个性化；桌面和文件夹的菜单还能在该文件夹以管理员身份打开命令提示符或 PowerShell；手机和相机显示在 Portable devices 下（浏览、打开文件）。需要 topbar |
-| **rust-explorer-app** | 仅 rust-explorer 文件管理器，与常规 Windows 任务栏一起使用（开始菜单中的「WinRust Explorer」）；不需要 topbar。位于自定义安装的「附加功能」中 | 除文件和快捷方式外不做任何更改 |
+| **rust-explorer** | **Arke v0.13.2**（`AGPL-3.0-only`，独立安装于 `%ProgramFiles%\WinRust-Arke\` 的伴侣文件管理器）+ **rs-desktop**（`MIT OR Apache-2.0`，轻量级 WinRust 桌面宿主）。 | 文件夹和驱动器在 Arke 中打开；**资源管理器不再是外壳**（切换外壳模式需要注销并重新登录）。Arke 不内嵌于 `WinRust.exe`，并独立更新。需要 topbar |
+| **rust-explorer-app** | 仅安装独立的 **Arke v0.13.2**（`AGPL-3.0-only` 伴侣程序），与常规 Windows 任务栏并行（开始菜单中的「Arke (WinRust)」）；无需 topbar。位于自定义安装的「附加功能」中 | 独立目录 `%ProgramFiles%\WinRust-Arke\`（含 `LICENSE`、`NOTICE`、`SOURCE_OFFER.txt`）及快捷方式 |
 | **wiztree** | 磁盘占用图（开始菜单里的「WinRust Disk」） | 除了一个文件和一个快捷方式，什么都不改 |
 | **photoview** | 一个很快的图片查看器 | 把它加到「打开方式」里（不会成为默认程序） |
 | **wintools** | 自带的记事本、计算器、注册表编辑器、事件查看器、设备管理器、磁盘管理、播放器和通知弹窗。只能格式化、调整大小和删除非系统卷；只显示自己的通知 | 跟随所选的 WinRust 样式。通过 IFEO 替换记事本、计算器、regedit、事件查看器、设备管理器、磁盘管理和 Windows Media Player；卸载后恢复 |
@@ -187,7 +189,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
 | `build-all.ps1` | 全量：插件 → `payload\` → 安装程序 |
 | `build-plugins.ps1` | 只构建插件 → `payload\`（不重建安装程序） |
 | `update-plugin.ps1 <plugin>` | 不重建安装程序，直接重编译并重装某个已安装的插件（会通过 UAC 请求管理员） |
-| `user-mode.ps1`、`dev-update.ps1` | 开发者模式：从 `%LOCALAPPDATA%` 在资源管理器之上运行 topbar、rust-explorer、rs-shell 和 reshell，不用管理员就能替换它们 |
+| `user-mode.ps1`、`dev-update.ps1` | 开发者模式：从 `%LOCALAPPDATA%` 在资源管理器之上运行 topbar、rs-desktop、rs-shell 和 reshell，不用管理员就能替换它们 |
 | `bench.ps1` | 搜索和任务管理器的基准测试 |
 | `publish.ps1`、`release.ps1` | 提交并推送；带 `WinRust.exe` 的 GitHub 发布 |
 
@@ -218,7 +220,7 @@ plugin-launcher autoupdate               (立刻检查一次更新：WinRust-upd
 
 ## 许可证
 
-可任选其一：[MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE)。
+WinRust（含 `rs-desktop.exe`）可任选其一：[MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE)（`plugins/macdock` 为 `MIT`，见 [NOTICE](NOTICE) 与 [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES)）。可选文件管理器 **Koimsurai/Arke v0.13.2** 以独立 *mere aggregate* 伴侣形式受 `AGPL-3.0-only` 许可，永不内嵌于 `WinRust.exe`。
 
 ---
 

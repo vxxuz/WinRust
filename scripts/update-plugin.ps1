@@ -1,5 +1,6 @@
 ﻿# Rebuilds the plugins (cargo only recompiles what changed), refreshes payload\ and runs `plugin-launcher update`: no launcher rebuild.
 #   scripts\update-plugin.ps1 rust-search|rtaskmgr-win32|topbar|rust-explorer|wiztree|photoview|rust-settings|wintools|debloat
+# Note: CLI slot 'rust-explorer' updates WinRust's desktop host (rs-desktop.exe); Arke (AGPL-3.0-only) is updated separately.
 # Build + copy need no admin. The update step does: from a normal shell this script asks for it via a UAC prompt (the user clicks Yes),
 # then prints the last lines of %ProgramData%\plugin-launcher\install.log (the elevated window's own output is lost).
 param([Parameter(Mandatory)][ValidateSet('rust-search', 'rtaskmgr-win32', 'topbar', 'rust-explorer', 'wiztree', 'photoview', 'rust-settings', 'wintools', 'debloat')][string]$name)
@@ -21,7 +22,7 @@ $deadline = (Get-Date).AddMinutes(5)
 do {
     Start-Sleep 2
     $new = if (Test-Path $log) { @(Get-Content $log -Encoding UTF8 | Select-Object -Skip $before) } else { @() }
-} until (($new -match "^\[\d+\] ${name}: ") -or (Get-Date) -gt $deadline)
+} until (($new -match "^\[[^\]]+\].*${name}: ") -or (Get-Date) -gt $deadline)
 Remove-Item $lnk -ErrorAction SilentlyContinue
-if (-not ($new -match "^\[\d+\] ${name}: ")) { Write-Warning "no result in $log after 5 minutes (UAC declined?)" }
+if (-not ($new -match "^\[[^\]]+\].*${name}: ")) { Write-Warning "no result in $log after 5 minutes (UAC declined?)" }
 $new | Select-Object -Last 4

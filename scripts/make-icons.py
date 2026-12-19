@@ -2,7 +2,11 @@
 One look for all: a graphite rounded tile with a soft shadow and a faint top light, one glyph in the app's colour
 (the same colours as the page tiles of rust-settings). Everything is drawn 4x too big and shrunk with LANCZOS: smooth edges,
 and every ico frame is made from the master, not stretched from a small one."""
-import io, math, struct, sys
+
+import io
+import math
+import struct
+import sys
 from pathlib import Path
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
@@ -25,15 +29,18 @@ def union(*fns):
     def f(d):
         for fn in fns:
             fn(d)
+
     return f
 
 
 def poly_line(points, w):
     """A polyline with round caps and joins."""
+
     def f(d):
         d.line(points, fill=255, width=w, joint="curve")
         for x, y in points:
             d.ellipse((x - w / 2, y - w / 2, x + w / 2, y + w / 2), fill=255)
+
     return f
 
 
@@ -55,7 +62,9 @@ def darker(c, k):
 
 def paint(canvas, m, color, spread=0.22):
     """Fills mask m with a colour that is a little lighter on top and darker below."""
-    canvas.paste(gradient(lighter(color, spread), darker(color, spread * 0.8)), (0, 0), m)
+    canvas.paste(
+        gradient(lighter(color, spread), darker(color, spread * 0.8)), (0, 0), m
+    )
 
 
 def cut(c, m):
@@ -77,7 +86,11 @@ def tile():
     # hairline light along the rim, strongest at the top
     inner = mask(rr((box[0] + 5, box[1] + 5, box[2] - 5, box[3] - 5), 219))
     rim = ImageChops.subtract(shape, inner)
-    fade = gradient((255, 255, 255), (60, 60, 60)).convert("L").point(lambda v: v * 38 // 255)
+    fade = (
+        gradient((255, 255, 255), (60, 60, 60))
+        .convert("L")
+        .point(lambda v: v * 38 // 255)
+    )
     rim_a = ImageChops.multiply(rim, fade)
     rim_img = Image.new("RGBA", (M, M), (255, 255, 255, 0))
     rim_img.putalpha(rim_a)
@@ -100,21 +113,45 @@ def gear(c, col):
         a = 2 * math.pi * i / n
         for da, r in ((-0.20, ri), (-0.13, ro), (0.13, ro), (0.20, ri)):
             pts.append((512 + r * math.cos(a + da), 512 + r * math.sin(a + da)))
-    g = mask(lambda d: (d.polygon(pts, fill=255), d.ellipse((512 - ri - 8, 512 - ri - 8, 512 + ri + 8, 512 + ri + 8), fill=255)))
-    hole = mask(lambda d: d.ellipse((512 - 108, 512 - 108, 512 + 108, 512 + 108), fill=255))
+    g = mask(
+        lambda d: (
+            d.polygon(pts, fill=255),
+            d.ellipse(
+                (512 - ri - 8, 512 - ri - 8, 512 + ri + 8, 512 + ri + 8), fill=255
+            ),
+        )
+    )
+    hole = mask(
+        lambda d: d.ellipse((512 - 108, 512 - 108, 512 + 108, 512 + 108), fill=255)
+    )
     paint(c, ImageChops.subtract(g, hole), col)
 
 
 def bar(c, col):
-    for i, (x0, x1) in enumerate(((252, 500), (524, 772))):  # two ghost windows above the bar
+    for i, (x0, x1) in enumerate(
+        ((252, 500), (524, 772))
+    ):  # two ghost windows above the bar
         paint(c, mask(rr((x0, 270, x1, 560), 44)), darker(col, 0.62), 0.1)
     paint(c, mask(rr((236, 600, 788, 740), 70)), col)
-    cuts = mask(lambda d: [d.ellipse((x - 26, 670 - 26, x + 26, 670 + 26), fill=255) for x in (352, 432)] + [d.rounded_rectangle((584, 650, 700, 690), 20, fill=255)])
+    cuts = mask(
+        lambda d: (
+            [
+                d.ellipse((x - 26, 670 - 26, x + 26, 670 + 26), fill=255)
+                for x in (352, 432)
+            ]
+            + [d.rounded_rectangle((584, 650, 700, 690), 20, fill=255)]
+        )
+    )
     cut(c, cuts)
 
 
 def treemap(c, col):
-    rects = [((246, 250, 536, 774), 0.0), ((568, 250, 778, 470), 0.12), ((568, 502, 664, 774), 0.26), ((696, 502, 778, 774), 0.4)]
+    rects = [
+        ((246, 250, 536, 774), 0.0),
+        ((568, 250, 778, 470), 0.12),
+        ((568, 502, 664, 774), 0.26),
+        ((696, 502, 778, 774), 0.4),
+    ]
     for box, k in rects:
         paint(c, mask(rr(box, 34)), lighter(col, k) if k else col)
 
@@ -123,18 +160,44 @@ def picture(c, col):
     card = mask(rr((236, 290, 788, 734), 76))
     paint(c, card, col)
     sun = mask(lambda d: d.ellipse((600 - 54, 410 - 54, 600 + 54, 410 + 54), fill=255))
-    hills = mask(lambda d: d.polygon([(236, 760), (236, 650), (380, 510), (480, 610), (590, 530), (788, 710), (788, 760)], fill=255))
+    hills = mask(
+        lambda d: d.polygon(
+            [
+                (236, 760),
+                (236, 650),
+                (380, 510),
+                (480, 610),
+                (590, 530),
+                (788, 710),
+                (788, 760),
+            ],
+            fill=255,
+        )
+    )
     paint(c, ImageChops.multiply(hills, card), darker(col, 0.38), 0.1)
     paint(c, sun, lighter(col, 0.75), 0.05)
 
 
 def package(c, col):
-    paint(c, mask(poly_line([(268, 590), (268, 736), (756, 736), (756, 590)], 64)), darker(col, 0.25))
-    paint(c, mask(union(poly_line([(512, 262), (512, 590)], 68), poly_line([(372, 462), (512, 602), (652, 462)], 68))), col)
+    paint(
+        c,
+        mask(poly_line([(268, 590), (268, 736), (756, 736), (756, 590)], 64)),
+        darker(col, 0.25),
+    )
+    paint(
+        c,
+        mask(
+            union(
+                poly_line([(512, 262), (512, 590)], 68),
+                poly_line([(372, 462), (512, 602), (652, 462)], 68),
+            )
+        ),
+        col,
+    )
 
 
 APPS = {
-    "plugins/rust-explorer": (folder, (10, 132, 255)),
+    "plugins/rs-desktop": (folder, (10, 132, 255)),
     "plugins/rust-settings": (gear, (174, 180, 194)),
     "plugins/topbar": (bar, (124, 134, 255)),
     "plugins/wiztree": (treemap, (255, 159, 10)),
@@ -148,16 +211,43 @@ APPS = {
 
 def note(c, col):
     paint(c, mask(rr((300, 236, 724, 778), 60)), col)
-    cut(c, mask(union(*[rr((372, y, x, y + 44), 22) for y, x in ((360, 652), (476, 652), (592, 556))])))
+    cut(
+        c,
+        mask(
+            union(
+                *[
+                    rr((372, y, x, y + 44), 22)
+                    for y, x in ((360, 652), (476, 652), (592, 556))
+                ]
+            )
+        ),
+    )
 
 
 def calculator(c, col):
     paint(c, mask(rr((296, 232, 728, 782), 72)), col)
-    cut(c, mask(union(rr((356, 296, 668, 420), 30), *[rr((x, y, x + 76, y + 76), 24) for x in (356, 474, 592) for y in (482, 606)])))
+    cut(
+        c,
+        mask(
+            union(
+                rr((356, 296, 668, 420), 30),
+                *[
+                    rr((x, y, x + 76, y + 76), 24)
+                    for x in (356, 474, 592)
+                    for y in (482, 606)
+                ],
+            )
+        ),
+    )
 
 
 def cubes(c, col):
-    for x, y, k in ((262, 250, 0.3), (532, 250, 0.0), (262, 520, 0.0), (550, 538, 0.15)):
+    for x, y, k in (
+        (262, 250, 0.3),
+        (532, 250, 0.0),
+        (262, 520, 0.0),
+        (550, 538, 0.15),
+    ):
         paint(c, mask(rr((x, y, x + 230, y + 230), 48)), lighter(col, k) if k else col)
 
 
@@ -168,7 +258,16 @@ def calendar(c, col):
 
 
 def chip(c, col):
-    pins = [rr(b, 20) for v in (384, 492, 600) for b in ((v, 232, v + 40, 320), (v, 704, v + 40, 792), (232, v, 320, v + 40), (704, v, 792, v + 40))]
+    pins = [
+        rr(b, 20)
+        for v in (384, 492, 600)
+        for b in (
+            (v, 232, v + 40, 320),
+            (v, 704, v + 40, 792),
+            (232, v, 320, v + 40),
+            (704, v, 792, v + 40),
+        )
+    ]
     paint(c, mask(union(*pins)), darker(col, 0.3))
     paint(c, mask(rr((302, 302, 722, 722), 60)), col)
     cut(c, mask(rr((422, 422, 602, 602), 30)))
@@ -177,7 +276,15 @@ def chip(c, col):
 def drive(c, col):
     paint(c, mask(rr((240, 330, 784, 520), 54)), darker(col, 0.3))
     paint(c, mask(rr((240, 556, 784, 746), 54)), col)
-    cut(c, mask(lambda d: [d.ellipse((x - 28, 651 - 28, x + 28, 651 + 28), fill=255) for x in (330, 420)]))
+    cut(
+        c,
+        mask(
+            lambda d: [
+                d.ellipse((x - 28, 651 - 28, x + 28, 651 + 28), fill=255)
+                for x in (330, 420)
+            ]
+        ),
+    )
 
 
 def play(c, col):
@@ -186,9 +293,16 @@ def play(c, col):
 
 
 def bell(c, col):
-    body = union(rr((340, 300, 684, 650), 170), rr((340, 470, 684, 660), 0), rr((282, 620, 742, 690), 35), rr((484, 244, 540, 320), 28))
+    body = union(
+        rr((340, 300, 684, 650), 170),
+        rr((340, 470, 684, 660), 0),
+        rr((282, 620, 742, 690), 35),
+        rr((484, 244, 540, 320), 28),
+    )
     paint(c, mask(body), col)
-    paint(c, mask(lambda d: d.ellipse((456, 706, 568, 800), fill=255)), darker(col, 0.25))
+    paint(
+        c, mask(lambda d: d.ellipse((456, 706, 568, 800), fill=255)), darker(col, 0.25)
+    )
 
 
 TOOLS = {
@@ -222,7 +336,9 @@ def write_ico(path, img):
     off = 6 + 16 * len(frames)
     entries, data = b"", b""
     for s, b in frames:
-        entries += struct.pack("<BBBBHHII", s % 256, s % 256, 0, 0, 1, 32, len(b), off + len(data))
+        entries += struct.pack(
+            "<BBBBHHII", s % 256, s % 256, 0, 0, 1, 32, len(b), off + len(data)
+        )
         data += b
     path.write_bytes(head + entries + data)
 

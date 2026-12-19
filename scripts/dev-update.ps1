@@ -1,8 +1,8 @@
 # Rebuild one piece and swap it into %LOCALAPPDATA%\plugin-launcher\bin (set up by user-mode.ps1). No admin, no UAC.
-#   powershell -ExecutionPolicy Bypass -File scripts\dev-update.ps1 <topbar|rs-shell|rust-explorer|reshell>
-# topbar / reshell are restarted by rs-shell within ~6 s; rs-shell and rust-explorer take effect at the next sign-in
-# (or restart rust-explorer --desktop yourself). Never kills rs-shell: it is the session's shell.
-param([Parameter(Mandatory)][ValidateSet('topbar', 'rs-shell', 'rust-explorer', 'reshell')][string]$Name)
+#   powershell -ExecutionPolicy Bypass -File scripts\dev-update.ps1 <topbar|rs-shell|rs-desktop|reshell>
+# topbar / reshell are restarted by rs-shell within ~6 s; rs-shell and rs-desktop take effect at the next sign-in
+# (or restart rs-desktop --desktop yourself). Never kills rs-shell: it is the session's shell.
+param([Parameter(Mandatory)][ValidateSet('topbar', 'rs-shell', 'rs-desktop', 'reshell')][string]$Name)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $bin = "$env:LOCALAPPDATA\plugin-launcher\bin"

@@ -1,4 +1,4 @@
-# Puts topbar, reshell, rust-explorer and rs-shell into %LOCALAPPDATA%\plugin-launcher\bin (a folder you own: updates never need
+# Puts topbar, reshell, rs-desktop and rs-shell into %LOCALAPPDATA%\plugin-launcher\bin (a folder you own: updates never need
 # admin) and starts them at sign-in from your Run key as an OVERLAY on top of explorer.exe, which stays the real shell.
 # (Replacing the shell itself stopped working: Windows no longer started our rs-shell at logon.) Run from a NORMAL PowerShell:
 #   powershell -ExecutionPolicy Bypass -File scripts\user-mode.ps1            install / refresh
@@ -25,10 +25,10 @@ if ($Undo) {
 }
 
 $src = @{
-    'rs-shell.exe'      = "$root\target\release\rs-shell.exe"
-    'rust-explorer.exe' = "$root\target\release\rust-explorer.exe"
-    'topbar.exe'        = "$root\target\release\topbar.exe"
-    'reshell.exe'       = "$root\target\release\reshell.exe"
+    'rs-shell.exe'   = "$root\target\release\rs-shell.exe"
+    'rs-desktop.exe' = "$root\target\release\rs-desktop.exe"
+    'topbar.exe'     = "$root\target\release\topbar.exe"
+    'reshell.exe'    = "$root\target\release\reshell.exe"
 }
 foreach ($k in $src.Keys) { if (-not (Test-Path $src[$k])) { throw "missing $($src[$k]): build it first (scripts\build-plugins.ps1)" } }
 New-Item -ItemType Directory $bin -Force | Out-Null
@@ -41,18 +41,24 @@ foreach ($k in $src.Keys) {
 Get-ChildItem $bin -Filter *.old -ErrorAction SilentlyContinue | ForEach-Object { Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue }
 reg add $run /v rs-overlay /t REG_SZ /d "`"$bin\rs-shell.exe`" --overlay" /f | Out-Null
 "overlay: starts at sign-in from $bin"
-# Folders and drives opened from other programs / the desktop / Win+R open in rust-explorer. DelegateExecute is emptied on
-# purpose: while it is set, Windows ignores the command and uses Explorer's built-in handler.
-foreach ($k in $folderKeys) {
-    New-Item "$k\command" -Force | Out-Null
-    Set-ItemProperty "$k\command" -Name '(default)' -Value "`"$bin\rust-explorer.exe`" `"%1`""
-    Set-ItemProperty "$k\command" -Name 'DelegateExecute' -Value ''
+# Folders and drives opened from other programs / the desktop / Win+R open in Arke (when installed as separate companion
+# under %ProgramFiles%\WinRust-Arke\arke.exe). DelegateExecute is emptied on purpose: while it is set, Windows ignores the
+# command and uses Explorer's built-in handler.
+$arkeExe = Join-Path $env:ProgramFiles 'WinRust-Arke\arke.exe'
+if (Test-Path $arkeExe) {
+    foreach ($k in $folderKeys) {
+        New-Item "$k\command" -Force | Out-Null
+        Set-ItemProperty "$k\command" -Name '(default)' -Value "`"$arkeExe`" `"%1`""
+        Set-ItemProperty "$k\command" -Name 'DelegateExecute' -Value ''
+    }
+    "folders: open in Arke ($arkeExe; undo: scripts\user-mode.ps1 -Undo)"
+} else {
+    "folders: Arke not installed at $arkeExe; leaving default Explorer folder verbs untouched"
 }
-'folders: open in rust-explorer (undo: scripts\user-mode.ps1 -Undo)'
 cmd /c "schtasks /query /tn topbar >nul 2>&1"   # through cmd: schtasks' stderr would be a terminating error under $ErrorActionPreference = Stop
 if ($LASTEXITCODE -eq 0) {
     ''
     'ONE admin step (administrator PowerShell, once):   schtasks /delete /tn topbar /f'
 }
 ''
-"done. Update later with: scripts\dev-update.ps1 <topbar|rs-shell|rust-explorer|reshell>   (no admin)"
+"done. Update later with: scripts\dev-update.ps1 <topbar|rs-shell|rs-desktop|reshell>   (no admin)"

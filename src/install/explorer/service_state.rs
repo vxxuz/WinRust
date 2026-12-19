@@ -25,7 +25,7 @@ pub(crate) fn restore_start_and_state(
 ) -> Result<(), String> {
     // Changing a running service to disabled does not stop it, but a disabled
     // service cannot be started. This can occur when someone disabled a service
-    // without stopping it before installing rust-explorer.
+    // without stopping it before installing Arke + rs-desktop (`R4`).
     const DISABLED: u32 = 4;
     if start == DISABLED && state == ServiceState::Running {
         let started = needs_temporary_enable().and_then(|enable| {

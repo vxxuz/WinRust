@@ -1,4 +1,5 @@
-# Builds every plugin and copies the exes listed in payload.txt into payload\. No admin needed.
+# Builds every WinRust plugin (MIT OR Apache-2.0; incl. rs-desktop, never embedding Arke AGPL-3.0-only)
+# and copies the 14 exes listed in payload.txt into payload\. No admin needed.
 #   powershell -ExecutionPolicy Bypass -File scripts\build-plugins.ps1
 # cargo only rebuilds what changed, so this is also the fast path after editing one plugin.
 $ErrorActionPreference = 'Stop'
@@ -9,6 +10,7 @@ function Build([string]$dir, [string[]]$a) {
 }
 Build $root '--workspace', '--exclude', 'plugin-launcher' # the launcher embeds payload\, so it is built after the copy
 Build "$root\plugins\rust-search" @()                     # outside the workspace (needs panic = unwind, see Cargo.toml)
+Build "$root\plugins\macdock" @()                         # outside the workspace (needs panic = unwind & windows 0.58)
 New-Item -ItemType Directory -Force "$root\payload" | Out-Null
 foreach ($l in Get-Content "$root\payload.txt") {
     if ($l -match '^\s*(#|$)') { continue }

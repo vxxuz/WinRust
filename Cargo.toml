@@ -35,6 +35,7 @@ path = "src/install/explorer/folder_backup.rs"
 [dependencies]
 winrust-common = { path = "common" }
 ed25519-dalek = "2.1.1" # signed update manifests (src/update)
+minisign-verify = "0.2.5" # official Koimsurai/Arke .minisig Ed25519/BLAKE2b-512 verification (src/install/arke.rs)
 sha2 = "0.10.8"
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Graphics_GdiPlus", "Win32_Security", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_Services", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
@@ -49,7 +50,7 @@ members = [
     "plugins/topbar",
     "plugins/rtaskmgr-win32",
     "plugins/rs-du",
-    "plugins/rust-explorer",
+    "plugins/rs-desktop",
     "plugins/rs-shell",
     "plugins/wiztree",
     "plugins/photoview",
@@ -60,8 +61,9 @@ members = [
     "tools/winrust-sign",
 ]
 # Stay separate projects with their own target\ and Cargo.lock, because they need panic = "unwind" (the profile below is
-# shared by every member): rust-search's service threads must not take the process down, chrome-rs catches panics per page.
-exclude = ["plugins/rust-search", "plugins/chrome-rs"]
+# shared by every member): rust-search's service threads must not take the process down, chrome-rs catches panics per page,
+# and macdock uses panic = "unwind" for catch_unwind on WGC/D3D11 backdrop workers plus windows 0.58.
+exclude = ["plugins/rust-search", "plugins/chrome-rs", "plugins/macdock"]
 
 [profile.release]
 opt-level = "s"
@@ -80,3 +82,7 @@ path = "src/install/explorer/dword_snapshot.rs"
 [[test]]
 name = "explorer-service-state"
 path = "src/install/explorer/service_state.rs"
+
+[[test]]
+name = "arke-verify"
+path = "src/install/arke.rs"

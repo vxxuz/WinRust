@@ -1,0 +1,293 @@
+================================================================================
+THIRD-PARTY SOFTWARE NOTICES AND INFORMATION
+================================================================================
+
+This release of WinRust (including embedded payload binary `topbar.exe`)
+incorporates components from the open-source projects listed below. The original
+copyright notices and canonical license texts are reproduced verbatim.
+
+The Apache License 2.0 patent grant in WinRust (`LICENSE-APACHE`) applies only
+to original WinRust contributions and does not extend to third-party MIT-only
+or BSD-licensed upstream code listed below.
+
+--------------------------------------------------------------------------------
+1. MacDock (v0.8.0 — commit d8faa702e286294121ca916303bbdfcce9756c68)
+   Repository: https://github.com/GodrezJr2/MacDock
+   Vendored Path: plugins/macdock/
+   License: MIT
+--------------------------------------------------------------------------------
+MIT License
+
+Copyright (c) 2026 Jayson Christopher Lim
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--------------------------------------------------------------------------------
+2. PixelPerch (1.3.0 — commit c73b9271dc6e2d974fab979589a619cfcec0ab83)
+   Repository: https://github.com/Rover1218/PixelPerch
+   Adapted In: plugins/macdock/ (selective Dynamic Island & telemetry logic only;
+               excludes self-signed certificate/MSIX, res/brands/, and outbound
+               network modules)
+   Tag Note:   Pinned to commit c73b9271dc6e2d974fab979589a619cfcec0ab83 (Cargo.toml
+               version 1.3.0). Upstream git tag v1.3.0 points to commit
+               1a185647ab010a7fdb2444cc28c166a5509524a5; LICENSE SHA-256 is identical
+               on both commits (cd772b87419ff1b08c720eb7ef1a241d04467062b2d7bc31b1086235c1621499).
+   Archive SHA-256 (git archive --format=tar HEAD):
+     a7cab4893a6d7d461e660fa0ddfc07583da152f0a6796037f97cb9bcbd34b49a
+   License: MIT (1,066 bytes verbatim, SHA-256 cd772b87419ff1b08c720eb7ef1a241d04467062b2d7bc31b1086235c1621499)
+--------------------------------------------------------------------------------
+MIT License
+
+Copyright (c) 2026 Rover1218
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--------------------------------------------------------------------------------
+3. tiny-skia (0.11.4) & tiny-skia-path (0.11.4)
+   Repository: https://github.com/RazrFalcon/tiny-skia
+   License: BSD-3-Clause
+--------------------------------------------------------------------------------
+Copyright (c) 2011 Google Inc. All rights reserved.
+Copyright (c) 2020 Yevhenii Reizner All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+  * Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+
+  * Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in
+    the documentation and/or other materials provided with the
+    distribution.
+
+  * Neither the name of the copyright holder nor the names of its
+    contributors may be used in endorse or promote products derived
+    from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+--------------------------------------------------------------------------------
+4. arrayref (0.3.9)
+   License: BSD-2-Clause
+--------------------------------------------------------------------------------
+Copyright (c) 2015 David Roundy <roundyd@physics.oregonstate.edu>
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the
+   distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+--------------------------------------------------------------------------------
+5. bytemuck (1.25.2)
+   License: Zlib OR Apache-2.0 OR MIT
+--------------------------------------------------------------------------------
+Copyright (c) 2019 Daniel "Lokathor" Gee.
+
+This software is provided 'as-is', without any express or implied warranty. In
+no event will the authors be held liable for any damages arising from the use of
+this software.
+
+Permission is granted to anyone to use this software for any purpose, including
+commercial applications, and to alter it and redistribute it freely, subject to
+the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not claim
+   that you wrote the original software. If you use this software in a product,
+   an acknowledgment in the product documentation would be appreciated but is
+   not required.
+
+2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+
+3. This notice may not be removed or altered from any source distribution.
+
+--------------------------------------------------------------------------------
+6. unicode-ident (1.0.27)
+   License: (MIT OR Apache-2.0) AND Unicode-3.0
+--------------------------------------------------------------------------------
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright (c) 1991-2023 Unicode, Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation files (the "Data Files") or
+software and any associated documentation files (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the Data
+Files or Software are furnished to do so, provided that either (a) this
+copyright and permission notice appear with all copies of the Data Files or
+Software, or (b) this copyright and permission notice appear in associated
+Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF THIRD
+PARTY RIGHTS.
+
+--------------------------------------------------------------------------------
+7. Additional Permissive Rust Crates Linked in `plugins/macdock` (37 Upstream Total)
+--------------------------------------------------------------------------------
+- arrayvec (0.7.8): MIT OR Apache-2.0
+- cfg-if (1.0.5): MIT OR Apache-2.0
+- embed-manifest (1.5.1, build-time): MIT
+- itoa (1.0.18): MIT OR Apache-2.0
+- log (0.4.35): MIT OR Apache-2.0
+- memchr (2.8.3): Unlicense OR MIT
+- proc-macro2 (1.0.107): MIT OR Apache-2.0
+- quote (1.0.47): MIT OR Apache-2.0
+- serde (1.0.229), serde_core (1.0.229), serde_derive (1.0.229): MIT OR Apache-2.0
+- serde_json (1.0.154): MIT OR Apache-2.0
+- strict-num (0.1.1): MIT
+- syn (2.0.119, 3.0.9): MIT OR Apache-2.0
+- windows (0.58.0), windows-core (0.58.0): MIT OR Apache-2.0
+- windows-implement (0.58.0), windows-interface (0.58.0): MIT OR Apache-2.0
+- windows-result (0.2.0), windows-strings (0.1.0): MIT OR Apache-2.0
+- windows-targets (0.52.6) & target import crates (8 crates: windows_{aarch64,i686,x86_64}_{gnu,gnullvm,msvc}): MIT OR Apache-2.0
+- zmij (1.0.23): MIT
+
+Full Apache-2.0 and MIT texts are provided in `LICENSE-APACHE` and `LICENSE-MIT`.
+
+--------------------------------------------------------------------------------
+8. minisign-verify (0.2.5) — Linked in WinRust Installer (`plugin-launcher.exe`)
+   Repository: https://github.com/jedisct1/rust-minisign-verify
+   License: MIT
+--------------------------------------------------------------------------------
+MIT License
+
+Copyright (c) 2019-2026 Frank Denis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--------------------------------------------------------------------------------
+9. Separate Optional Companion (Mere Aggregate — NOT Embedded in WinRust.exe):
+   Koimsurai/Arke (v0.13.2 — commit 4cad40ee2b63a7b6bec084c3e57eff5e8dc6f7a3)
+   Repository: https://github.com/Koimsurai/Arke
+   Official Release: https://github.com/Koimsurai/Arke/releases/tag/v0.13.2
+   Binary SHA-256 (`arke-0.13.2.exe`, 56,566,272 B):
+     b502eac7cdc6e5ba76c9e73735e1626cf428c5a70b63474f16b0e678d7a21a98
+   Minisign Public Key:
+     RWTaWSr3SFSSunIocrKdQcaM3w3q2qEHs+gw6rfwWnfmm41uuixOzGNm
+   Authenticode Status: unsigned (no Authenticode signature; verified via SHA-256
+     + Minisign before installation; Windows SmartScreen may warn on first run)
+   License: GNU Affero General Public License v3.0 only (AGPL-3.0-only)
+   Boundary: mere aggregate (GNU AGPLv3 §5) — strictly separate process launched
+     only via arms-length CLI (`arke.exe "<path>"`). NEVER embedded in
+     WinRust.exe, NEVER listed in payload.txt / payload/, NEVER linked into
+     WinRust MIT OR Apache-2.0 binaries (`rs-desktop.exe`, `topbar.exe`, etc.),
+     and excluded from WinRust's automatic updater.
+--------------------------------------------------------------------------------
+When installed via WinRust's opt-in companion installer or offline bundle into
+%ProgramFiles%\WinRust-Arke\, WinRust installs all required upstream compliance
+files alongside `arke.exe`:
+  - LICENSE (full verbatim GNU AGPL-3.0-only text)
+  - NOTICE
+  - THIRD_PARTY_NOTICES.md
+  - THIRD_PARTY_LICENSES.md
+  - SOURCE_OFFER.txt (Corresponding Source offer referencing commit
+    4cad40ee2b63a7b6bec084c3e57eff5e8dc6f7a3 and tag v0.13.2 at
+    https://github.com/Koimsurai/Arke)
+
+Note on upstream MPL-2.0 component inside Arke v0.13.2:
+  - nucleo-matcher (0.3.1): MPL-2.0, patched upstream for #1648 at
+    `third_party/nucleo-matcher/src/exact.rs` in Koimsurai/Arke. Source code
+    for this MPL-2.0 modification is available from the pinned upstream commit
+    4cad40ee2b63a7b6bec084c3e57eff5e8dc6f7a3 and via SOURCE_OFFER.txt.
+
+Note on look-alike / unofficial domains:
+  Download Arke ONLY from https://github.com/Koimsurai/Arke/releases.
+  Unofficial domains such as `arke-explorer.com` and unrelated repositories such
+  as `github.com/arke-file-explorer` are NOT affiliated with Koimsurai/Arke and
+  are rejected by WinRust's allowlist.
+
+--------------------------------------------------------------------------------
+10. Trademark Notice
+--------------------------------------------------------------------------------
+Windows is a registered trademark of Microsoft Corporation.
+macOS, Dock, Spotlight, and Launchpad are trademarks of Apple Inc.
+Arke is an independent open-source project by Koimsurai (AGPL-3.0-only).
+WinRust and its MacDock and companion integrations are independent open-source
+utilities not affiliated with, endorsed by, or sponsored by Microsoft
+Corporation, Apple Inc., or Koimsurai.
