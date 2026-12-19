@@ -38,26 +38,25 @@ const CULL_PAD_DIP: f32 = 2.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum Category {
-    WinRust = 0,
-    WindowsSystem = 1,
-    WindowsTools = 2,
-    WindowsAccessories = 3,
-    Accessibility = 4,
-    InternetBrowsers = 5,
-    ProductivityFinance = 6,
-    Social = 7,
-    Creativity = 8,
-    Entertainment = 9,
-    InformationReading = 10,
-    DeveloperTools = 11,
-    Games = 12,
-    Utilities = 13,
-    Other = 14,
+    WindowsSystem = 0,
+    WindowsTools = 1,
+    WindowsAccessories = 2,
+    Accessibility = 3,
+    InternetBrowsers = 4,
+    ProductivityFinance = 5,
+    Social = 6,
+    Creativity = 7,
+    Entertainment = 8,
+    InformationReading = 9,
+    DeveloperTools = 10,
+    Games = 11,
+    Utilities = 12,
+    Other = 13,
+    WinRust = 14,
 }
 
 impl Category {
     pub const ALL: [Category; 15] = [
-        Category::WinRust,
         Category::WindowsSystem,
         Category::WindowsTools,
         Category::WindowsAccessories,
@@ -72,11 +71,11 @@ impl Category {
         Category::Games,
         Category::Utilities,
         Category::Other,
+        Category::WinRust,
     ];
 
     pub const fn i18n_key(self) -> &'static str {
         match self {
-            Category::WinRust => "WinRust",
             Category::WindowsSystem => "Windows System",
             Category::WindowsTools => "Windows Tools",
             Category::WindowsAccessories => "Windows Accessories",
@@ -91,11 +90,118 @@ impl Category {
             Category::Games => "Games",
             Category::Utilities => "Utilities",
             Category::Other => "Other",
+            Category::WinRust => "WinRust",
         }
+    }
+
+    /// Built-in Windows groups hidden from the grouped `Apps` browse view.
+    pub const fn is_hidden_in_apps_menu(self) -> bool {
+        matches!(
+            self,
+            Category::WindowsSystem | Category::WindowsTools | Category::WindowsAccessories
+        )
     }
 
     pub const fn as_usize(self) -> usize {
         self as usize
+    }
+}
+
+/// Returns `true` when `meta` (classified as `cat`) should be hidden from the grouped `Apps` browse view:
+/// - All built-in `Windows System`, `Windows Tools`, and `Windows Accessories` apps.
+/// - Built-in Windows `Entertainment` apps (`Media Player`, `Windows Media Player Legacy`, `Movies & TV`, `Groove Music`),
+///   while keeping third-party media apps (`Spotify`, `VLC`, `Netflix`, etc.) visible.
+/// - Built-in Windows / `Win + X` `Developer Tools` (`Windows Terminal`, `PowerShell`, `Command Prompt`, `Dev Home`),
+///   since Terminal & Admin Terminal are already directly accessible via `Win + X`.
+pub fn is_hidden_app_in_menu(meta: &AppMeta, cat: Category) -> bool {
+    if cat.is_hidden_in_apps_menu() {
+        return true;
+    }
+    let spec_lc = meta.spec.trim().replace('/', "\\").to_lowercase();
+    let id = spec_lc.strip_prefix("shell:appsfolder\\").unwrap_or(&spec_lc);
+    let name_lc = meta.name.trim().to_lowercase();
+    let folder_lc = meta
+        .start_menu_folder
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+
+    match cat {
+        Category::Entertainment => {
+            if any_prefix(
+                id,
+                &[
+                    "microsoft.zunemusic_",
+                    "microsoft.zunevideo_",
+                    "microsoft.windows.mediaplayer",
+                ],
+            ) || any_suffix(id, &["\\wmplayer.exe"])
+                || id.contains("\\windows media player\\")
+            {
+                return true;
+            }
+            if folder_lc.starts_with("windows ") {
+                return true;
+            }
+            matches!(
+                name_lc.as_str(),
+                "media player"
+                    | "windows media player"
+                    | "windows media player legacy"
+                    | "movies & tv"
+                    | "movies and tv"
+                    | "films & tv"
+                    | "groove music"
+                    | "pemutar media"
+                    | "媒体播放器"
+                    | "电影和电视"
+            )
+        }
+        Category::DeveloperTools => {
+            if any_prefix(
+                id,
+                &[
+                    "microsoft.windowsterminal_",
+                    "microsoft.powershell_",
+                    "microsoft.windows.devhome_",
+                ],
+            ) || any_suffix(
+                id,
+                &[
+                    "\\cmd.exe",
+                    "\\powershell.exe",
+                    "\\powershell_ise.exe",
+                    "\\pwsh.exe",
+                    "\\wt.exe",
+                ],
+            ) || id.contains("\\windowspowershell\\")
+            {
+                return true;
+            }
+            if matches!(
+                folder_lc.as_str(),
+                "windows powershell" | "powershell" | "windows system" | "system tools"
+            ) {
+                return true;
+            }
+            matches!(
+                name_lc.as_str(),
+                "terminal"
+                    | "windows terminal"
+                    | "command prompt"
+                    | "cmd"
+                    | "powershell"
+                    | "windows powershell"
+                    | "windows powershell (x86)"
+                    | "windows powershell ise"
+                    | "windows powershell ise (x86)"
+                    | "dev home"
+                    | "命令提示符"
+                    | "终端"
+            )
+        }
+        _ => false,
     }
 }
 
@@ -734,7 +840,8 @@ fn build_grouped_sections(
             break;
         }
         if let Some(idx) = apps.iter().position(|a| &a.spec == spec) {
-            if !recent.contains(&idx) {
+            let cat = classify(&apps[idx]);
+            if !recent.contains(&idx) && !is_hidden_app_in_menu(&apps[idx], cat) {
                 recent.push(idx);
             }
         }
@@ -744,9 +851,15 @@ fn build_grouped_sections(
     }
     let mut buckets: [Vec<usize>; Category::ALL.len()] = std::array::from_fn(|_| Vec::new());
     for (i, meta) in apps.iter().enumerate() {
-        buckets[classify(meta).as_usize()].push(i);
+        let cat = classify(meta);
+        if !is_hidden_app_in_menu(meta, cat) {
+            buckets[cat.as_usize()].push(i);
+        }
     }
     for cat in Category::ALL {
+        if cat.is_hidden_in_apps_menu() {
+            continue;
+        }
         let mut items = std::mem::take(&mut buckets[cat.as_usize()]);
         if items.is_empty() {
             continue;
@@ -1055,32 +1168,32 @@ mod tests {
     fn sample_four_section_apps() -> (Vec<AppMeta>, Vec<String>) {
         let mut apps = Vec::new();
         for n in [
-            "Control Panel",
-            "File Explorer",
-            "Run",
-            "Settings",
-            "Store",
-            "Task Manager",
-            "Security",
+            "Arc",
+            "Brave",
+            "Chrome",
+            "Edge",
+            "Firefox",
+            "Opera",
+            "Vivaldi",
         ] {
             apps.push(meta(
                 n,
-                &format!("shell:AppsFolder\\Microsoft.Windows.Explorer.{n}"),
+                &format!("shell:AppsFolder\\Microsoft.Edge.{n}"),
                 None,
             ));
         }
-        for n in ["Calculator", "Notepad", "Snipping Tool", "Sticky Notes"] {
+        for n in ["Blender", "Camera", "Clipchamp", "Paint"] {
             apps.push(meta(
                 n,
-                &format!("shell:AppsFolder\\Microsoft.WindowsNotepad_8wekyb3d8bbwe!{n}"),
+                &format!("shell:AppsFolder\\Microsoft.Paint_8wekyb3d8bbwe!{n}"),
                 None,
             ));
         }
-        for n in ["Git Bash", "Notepad++", "PowerShell", "Rustup", "Terminal", "VS Code"] {
+        for n in ["Android Studio", "Docker", "Git Bash", "Notepad++", "Rustup", "VS Code"] {
             apps.push(meta(
                 n,
-                &format!("shell:AppsFolder\\Microsoft.WindowsTerminal_8wekyb3d8bbwe!{n}"),
-                None,
+                &format!("shell:AppsFolder\\Acme.DevTools.{n}"),
+                Some("JetBrains"),
             ));
         }
         let recents = vec![
@@ -1093,10 +1206,14 @@ mod tests {
     }
 
     #[test]
-    fn category_all_has_15_unique_keys_with_winrust_first() {
+    fn category_all_has_15_unique_keys_with_winrust_last_and_windows_groups_hidden() {
         assert_eq!(Category::ALL.len(), 15);
-        assert_eq!(Category::ALL[0], Category::WinRust);
+        assert_eq!(Category::ALL[14], Category::WinRust);
         assert_eq!(Category::WinRust.i18n_key(), "WinRust");
+        assert!(Category::WindowsSystem.is_hidden_in_apps_menu());
+        assert!(Category::WindowsTools.is_hidden_in_apps_menu());
+        assert!(Category::WindowsAccessories.is_hidden_in_apps_menu());
+        assert!(!Category::WinRust.is_hidden_in_apps_menu());
         let mut seen = HashSet::new();
         for (idx, cat) in Category::ALL.iter().enumerate() {
             assert_eq!(cat.as_usize(), idx);
@@ -1433,5 +1550,53 @@ mod tests {
             classify_with_folder_hint("Task Manager", r"shell:AppsFolder\{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\taskmgr.exe", None),
             Category::WindowsSystem
         );
+
+        // Verify grouped layout hides:
+        // - WindowsSystem / WindowsTools / WindowsAccessories
+        // - Built-in Windows Entertainment (Media Player, Movies & TV, WMP Legacy) while keeping Spotify / VLC
+        // - Built-in / Win+X Developer Tools (Windows Terminal, PowerShell, Command Prompt)
+        // and puts WinRust at the very bottom.
+        let m = default_window_metrics();
+        let catalog = vec![
+            meta("Settings", r"shell:AppsFolder\windows.immersivecontrolpanel_cw5n1h2txyewy!App", None),
+            meta("Registry Editor", r"shell:AppsFolder\{F38BF404}\regedit.exe", None),
+            meta("Notepad", r"shell:AppsFolder\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", None),
+            meta("Brave", r"shell:AppsFolder\Brave", None),
+            meta("Media Player", r"shell:AppsFolder\Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic", None),
+            meta("Movies & TV", r"shell:AppsFolder\Microsoft.ZuneVideo_8wekyb3d8bbwe!Microsoft.ZuneVideo", None),
+            meta("Windows Media Player Legacy", r"shell:AppsFolder\{6D809377}\Windows Media Player\wmplayer.exe", Some("Windows Accessories")),
+            meta("Spotify", r"shell:AppsFolder\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", None),
+            meta("VLC media player", r"shell:AppsFolder\{6D809377}\VideoLAN\VLC\vlc.exe", Some("VideoLAN")),
+            meta("Terminal", r"shell:AppsFolder\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", None),
+            meta("Windows PowerShell", r"shell:AppsFolder\{1AC14E77}\WindowsPowerShell\v1.0\powershell.exe", Some("Windows PowerShell")),
+            meta("Command Prompt", r"shell:AppsFolder\{1AC14E77}\cmd.exe", Some("Windows System")),
+            meta("Activity Tracker", r"shell:AppsFolder\com.acme.tracker", None),
+            meta("Arke", r"shell:AppsFolder\Koimsurai.Arke", None),
+            meta("WinRust Disk", r"shell:AppsFolder\{6D809377}\winrust-disk\wiztree.exe", None),
+        ];
+        let rec = vec![
+            catalog[0].spec.clone(),  // hidden Windows Settings
+            catalog[4].spec.clone(),  // hidden Windows Media Player
+            catalog[9].spec.clone(),  // hidden Windows Terminal
+            catalog[3].spec.clone(),  // visible Brave
+        ];
+        let layout = build_layout(&catalog, &rec, "", &m, |_, _| None);
+        let kinds: Vec<SectionKind> = layout.sections.iter().map(|s| s.kind).collect();
+        // DeveloperTools has 0 non-built-in items so the whole Developer Tools section disappears!
+        // Entertainment keeps ONLY Spotify (7) & VLC media player (8)!
+        // WinRust is at the very bottom with Arke (13) & WinRust Disk (14)!
+        assert_eq!(
+            kinds,
+            vec![
+                SectionKind::Recent,
+                SectionKind::Category(Category::InternetBrowsers),
+                SectionKind::Category(Category::Entertainment),
+                SectionKind::Category(Category::Other),
+                SectionKind::Category(Category::WinRust),
+            ]
+        );
+        assert_eq!(layout.sections[0].items, vec![3]);
+        assert_eq!(layout.sections[2].items, vec![7, 8]);
+        assert_eq!(layout.sections.last().unwrap().items, vec![13, 14]);
     }
 }

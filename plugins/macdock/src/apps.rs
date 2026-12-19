@@ -1079,10 +1079,11 @@ mod tests {
 
     #[test]
     fn recents_grouped_sections_and_search_escape() {
-        let mut a = apps(&["Discord", "Notepad", "Spotify", "Steam", "Zed"], &["Spotify", "Gone App"]);
+        let mut a = apps(&["Discord", "Notepad", "Spotify", "Steam", "WinRust Settings", "Zed"], &["Spotify", "Notepad", "Gone App"]);
         assert_eq!(a.layout.sections[0].kind, SectionKind::Recent);
         assert_eq!(a.layout.sections[0].items.len(), 1);
         assert_eq!(a.apps[a.layout.sections[0].items[0]].name, "Spotify");
+        assert_eq!(a.layout.sections.last().unwrap().kind, SectionKind::Category(Category::WinRust));
         assert_eq!(a.layout.sections.len(), 6);
         assert_eq!(a.layout.total_cells, 6);
         a.set_query("st".into());
@@ -1100,7 +1101,7 @@ mod tests {
 
     #[test]
     fn popup_menu_option_a_and_escape_precedence() {
-        let mut list: Vec<App> = ["Notepad", "Steam"]
+        let mut list: Vec<App> = ["Discord", "Steam"]
             .iter()
             .map(|n| App { name: n.to_string(), spec: format!("shell:AppsFolder\\{n}"), icon: None })
             .collect();
