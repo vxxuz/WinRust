@@ -383,6 +383,134 @@ impl WinXModel {
     }
 }
 
+/// Resolved terminal binary for `Win + X` `Terminal` / `Terminal (Admin)`.
+/// Priority: Windows Terminal (`wt.exe`, modern black Windows 11 terminal) ->
+/// PowerShell 7 (`pwsh.exe`, black PowerShell) -> classic `powershell.exe` forced to black background.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TerminalTarget {
+    WindowsTerminal {
+        exe: String,
+        app_id: Option<&'static str>,
+    },
+    PowerShell7(String),
+    PowerShellBlack(String),
+}
+
+pub const WT_STABLE_APP_ID: &str = r"shell:AppsFolder\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App";
+pub const WT_PREVIEW_APP_ID: &str = r"shell:AppsFolder\Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe!App";
+pub const POWERSHELL_BLACK_ARGS: &str =
+    r#"-NoExit -Command "$Host.UI.RawUI.BackgroundColor='Black';$Host.UI.RawUI.ForegroundColor='Gray';Clear-Host""#;
+
+fn join_win_path(base: &str, rel: &str) -> String {
+    let trimmed = base.trim_end_matches(['\\', '/']);
+    format!("{trimmed}\\{rel}")
+}
+
+/// Pure-Rust terminal resolver testable on both Linux and Windows.
+/// `file_probe` returns `true` for regular executables AND Windows App Execution Alias reparse points
+/// (`IO_REPARSE_TAG_APPEXECLINK`, where `Path::is_file()` returns `false` on Windows).
+/// `dir_probe` returns `true` for existing package directories (e.g., `%LOCALAPPDATA%\Packages\Microsoft.WindowsTerminal_*`).
+pub fn resolve_terminal_target_with(
+    local_app_data: Option<&str>,
+    program_files: Option<&str>,
+    system_root: Option<&str>,
+    path_env: Option<&str>,
+    file_probe: impl Fn(&str) -> bool,
+    dir_probe: impl Fn(&str) -> bool,
+) -> TerminalTarget {
+    // 1. Windows Terminal (`wt.exe`) — App Execution Aliases, PATH, or installed MSIX package.
+    if let Some(lad) = local_app_data.map(str::trim).filter(|s| !s.is_empty()) {
+        for (rel, app_id) in [
+            (r"Microsoft\WindowsApps\wt.exe", WT_STABLE_APP_ID),
+            (
+                r"Microsoft\WindowsApps\Microsoft.WindowsTerminal_8wekyb3d8bbwe\wt.exe",
+                WT_STABLE_APP_ID,
+            ),
+            (
+                r"Microsoft\WindowsApps\Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe\wt.exe",
+                WT_PREVIEW_APP_ID,
+            ),
+        ] {
+            let cand = join_win_path(lad, rel);
+            if file_probe(&cand) {
+                return TerminalTarget::WindowsTerminal {
+                    exe: cand,
+                    app_id: Some(app_id),
+                };
+            }
+        }
+    }
+    if let Some(path_val) = path_env {
+        for dir in path_val.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+            let cand = join_win_path(dir, "wt.exe");
+            if file_probe(&cand) {
+                return TerminalTarget::WindowsTerminal {
+                    exe: cand,
+                    app_id: Some(WT_STABLE_APP_ID),
+                };
+            }
+        }
+    }
+    if let Some(lad) = local_app_data.map(str::trim).filter(|s| !s.is_empty()) {
+        for (pkg, app_id) in [
+            (r"Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe", WT_STABLE_APP_ID),
+            (r"Packages\Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe", WT_PREVIEW_APP_ID),
+        ] {
+            let dir = join_win_path(lad, pkg);
+            if dir_probe(&dir) {
+                return TerminalTarget::WindowsTerminal {
+                    exe: "wt.exe".to_string(),
+                    app_id: Some(app_id),
+                };
+            }
+        }
+    }
+
+    // 2. PowerShell 7 (`pwsh.exe`, black PowerShell) if Windows Terminal is absent.
+    if let Some(pf) = program_files.map(str::trim).filter(|s| !s.is_empty()) {
+        for rel in [r"PowerShell\7\pwsh.exe", r"PowerShell\7-preview\pwsh.exe"] {
+            let cand = join_win_path(pf, rel);
+            if file_probe(&cand) {
+                return TerminalTarget::PowerShell7(cand);
+            }
+        }
+    }
+    if let Some(lad) = local_app_data.map(str::trim).filter(|s| !s.is_empty()) {
+        let cand = join_win_path(lad, r"Microsoft\WindowsApps\pwsh.exe");
+        if file_probe(&cand) {
+            return TerminalTarget::PowerShell7(cand);
+        }
+    }
+    if let Some(path_val) = path_env {
+        for dir in path_val.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+            let cand = join_win_path(dir, "pwsh.exe");
+            if file_probe(&cand) {
+                return TerminalTarget::PowerShell7(cand);
+            }
+        }
+    }
+
+    // 3. Last-resort fallback: Windows PowerShell 5.1 forced to black console background.
+    if let Some(sr) = system_root.map(str::trim).filter(|s| !s.is_empty()) {
+        let cand = join_win_path(sr, r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        if file_probe(&cand) {
+            return TerminalTarget::PowerShellBlack(cand);
+        }
+    }
+    TerminalTarget::PowerShellBlack("powershell.exe".to_string())
+}
+
+pub fn format_runas_start_process_cmd(exe: &str, black_ps_fallback: bool) -> String {
+    let escaped = exe.replace('\'', "''");
+    if black_ps_fallback {
+        format!(
+            "Start-Process '{escaped}' -Verb RunAs -ArgumentList '-NoExit','-Command','$Host.UI.RawUI.BackgroundColor=''Black'';$Host.UI.RawUI.ForegroundColor=''Gray'';Clear-Host'"
+        )
+    } else {
+        format!("Start-Process '{escaped}' -Verb RunAs")
+    }
+}
+
 #[allow(unused_macros)]
 macro_rules! define_ui {
     () => {
@@ -453,6 +581,40 @@ mod win32_ui {
             }
         }
 
+        fn path_exists_or_app_alias(path: &str) -> bool {
+            let p = std::path::Path::new(path);
+            if p.is_file() {
+                return true;
+            }
+            // Windows Store App Execution Aliases (`WindowsApps\wt.exe`, `pwsh.exe`) are 0-byte
+            // `IO_REPARSE_TAG_APPEXECLINK` reparse points where `is_file()` returns `false`.
+            std::fs::symlink_metadata(p).is_ok_and(|m| !m.is_dir())
+        }
+
+        fn resolve_terminal_target() -> TerminalTarget {
+            let lad = std::env::var("LOCALAPPDATA").ok();
+            let pf = std::env::var("ProgramFiles").ok();
+            let sr = std::env::var("SystemRoot").ok();
+            let path = std::env::var("PATH").ok();
+            resolve_terminal_target_with(
+                lad.as_deref(),
+                pf.as_deref(),
+                sr.as_deref(),
+                path.as_deref(),
+                Self::path_exists_or_app_alias,
+                |d| std::path::Path::new(d).is_dir(),
+            )
+        }
+
+        fn resolve_powershell_helper() -> String {
+            std::env::var_os("SystemRoot")
+                .map(std::path::PathBuf::from)
+                .map(|b| b.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+                .filter(|p| p.is_file())
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "powershell.exe".into())
+        }
+
         fn dispatch_main(&self, item: WinXItem) -> Cmd {
             match item {
                 WinXItem::InstalledApps => Cmd::Launch("ms-settings:appsfeatures".into()),
@@ -464,26 +626,68 @@ mod win32_ui {
                 WinXItem::DiskManagement => Cmd::Launch("diskmgmt.msc".into()),
                 WinXItem::ComputerManagement => Cmd::Launch("compmgmt.msc".into()),
                 WinXItem::Terminal => {
-                    let wt = std::env::var_os("LOCALAPPDATA")
-                        .map(std::path::PathBuf::from)
-                        .map(|b| b.join(r"Microsoft\WindowsApps\wt.exe"))
-                        .filter(|p| p.is_file());
-                    let target = wt
-                        .map(|p| p.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "powershell.exe".into());
-                    Cmd::Launch(target)
+                    crate::winrust_adapter::spawn_guarded("winx-term", || {
+                        match Self::resolve_terminal_target() {
+                            TerminalTarget::WindowsTerminal { exe, app_id } => {
+                                // Directly check CreateProcessWithTokenW / CreateProcessW return status so
+                                // App Execution Alias failures immediately fall back to `shell:AppsFolder\...!App`
+                                // instead of getting silently swallowed by `runas /trustlevel:0x20000`.
+                                let started = if crate::winrust_adapter::is_process_elevated() {
+                                    crate::winrust_adapter::as_session_user_cmdline(
+                                        &crate::winrust_adapter::quote_win_arg(&exe),
+                                    )
+                                } else {
+                                    crate::winrust_adapter::spawn_unelevated_cmdline(&exe, None)
+                                };
+                                if !started {
+                                    if let Some(aumid) = app_id {
+                                        let _ = crate::winrust_adapter::launch_deelevated(aumid, None);
+                                    }
+                                }
+                            }
+                            TerminalTarget::PowerShell7(exe) => {
+                                let _ = crate::winrust_adapter::launch_deelevated(&exe, None);
+                            }
+                            TerminalTarget::PowerShellBlack(exe) => {
+                                let _ = crate::winrust_adapter::launch_deelevated(
+                                    &exe,
+                                    Some(POWERSHELL_BLACK_ARGS),
+                                );
+                            }
+                        }
+                    });
+                    Cmd::Close
                 }
                 WinXItem::TerminalAdmin => {
                     crate::winrust_adapter::spawn_guarded("winx-term-admin", || {
                         use std::os::windows::process::CommandExt;
                         use std::process::{Command, Stdio};
                         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-                        let has_wt = std::env::var_os("LOCALAPPDATA")
-                            .map(std::path::PathBuf::from)
-                            .is_some_and(|b| b.join(r"Microsoft\WindowsApps\wt.exe").is_file());
-                        let prog = if has_wt { "wt.exe" } else { "powershell.exe" };
-                        let _ = Command::new("powershell.exe")
-                            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &format!("Start-Process '{prog}' -Verb RunAs")])
+                        let target = Self::resolve_terminal_target();
+                        let (exe, is_black_ps) = match &target {
+                            TerminalTarget::WindowsTerminal { exe, .. } => (exe.as_str(), false),
+                            TerminalTarget::PowerShell7(exe) => (exe.as_str(), false),
+                            TerminalTarget::PowerShellBlack(exe) => (exe.as_str(), true),
+                        };
+                        if crate::winrust_adapter::is_process_elevated() {
+                            let mut cmd = Command::new(exe);
+                            if is_black_ps {
+                                cmd.raw_arg(POWERSHELL_BLACK_ARGS);
+                            }
+                            if cmd
+                                .stdin(Stdio::null())
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null())
+                                .spawn()
+                                .is_ok()
+                            {
+                                return;
+                            }
+                        }
+                        let ps = Self::resolve_powershell_helper();
+                        let script = format_runas_start_process_cmd(exe, is_black_ps);
+                        let _ = Command::new(ps)
+                            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
                             .creation_flags(CREATE_NO_WINDOW)
                             .stdin(Stdio::null())
                             .stdout(Stdio::null())
@@ -1086,5 +1290,95 @@ mod tests {
         assert_eq!(model.handle_key(WinXModel::VK_LEFT), WinXOutcome::Redraw);
         assert_eq!(model.sub_sel, None);
         assert_eq!(model.handle_escape(), WinXOutcome::Close);
+    }
+
+    #[test]
+    fn winx_terminal_resolver_prefers_windows_terminal_alias_then_pwsh_then_black_powershell() {
+        let lad = Some(r"C:\Users\inok\AppData\Local");
+        let pf = Some(r"C:\Program Files");
+        let sr = Some(r"C:\Windows");
+
+        // 1. Standard Windows 11 App Execution Alias (`WindowsApps\wt.exe`) wins even when pwsh & powershell exist.
+        let t1 = resolve_terminal_target_with(
+            lad,
+            pf,
+            sr,
+            None,
+            |p| p.eq_ignore_ascii_case(r"C:\Users\inok\AppData\Local\Microsoft\WindowsApps\wt.exe"),
+            |_| false,
+        );
+        assert_eq!(
+            t1,
+            TerminalTarget::WindowsTerminal {
+                exe: r"C:\Users\inok\AppData\Local\Microsoft\WindowsApps\wt.exe".into(),
+                app_id: Some(WT_STABLE_APP_ID),
+            }
+        );
+
+        // 2. Package-qualified alias works when global `wt.exe` alias is disabled.
+        let t2 = resolve_terminal_target_with(
+            lad,
+            pf,
+            sr,
+            None,
+            |p| p.eq_ignore_ascii_case(r"C:\Users\inok\AppData\Local\Microsoft\WindowsApps\Microsoft.WindowsTerminal_8wekyb3d8bbwe\wt.exe"),
+            |_| false,
+        );
+        assert_eq!(
+            t2,
+            TerminalTarget::WindowsTerminal {
+                exe: r"C:\Users\inok\AppData\Local\Microsoft\WindowsApps\Microsoft.WindowsTerminal_8wekyb3d8bbwe\wt.exe".into(),
+                app_id: Some(WT_STABLE_APP_ID),
+            }
+        );
+
+        // 3. Installed MSIX package directory fallback when all aliases are turned off.
+        let t3 = resolve_terminal_target_with(
+            lad,
+            pf,
+            sr,
+            None,
+            |_| false,
+            |d| d.eq_ignore_ascii_case(r"C:\Users\inok\AppData\Local\Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe"),
+        );
+        assert_eq!(
+            t3,
+            TerminalTarget::WindowsTerminal {
+                exe: "wt.exe".into(),
+                app_id: Some(WT_STABLE_APP_ID),
+            }
+        );
+
+        // 4. PowerShell 7 (`pwsh.exe`) fallback when Windows Terminal is not installed.
+        let t4 = resolve_terminal_target_with(
+            lad,
+            pf,
+            sr,
+            None,
+            |p| p.eq_ignore_ascii_case(r"C:\Program Files\PowerShell\7\pwsh.exe"),
+            |_| false,
+        );
+        assert_eq!(t4, TerminalTarget::PowerShell7(r"C:\Program Files\PowerShell\7\pwsh.exe".into()));
+
+        // 5. Last-resort fallback: Windows PowerShell 5.1 with black console theme.
+        let t5 = resolve_terminal_target_with(
+            lad,
+            pf,
+            sr,
+            None,
+            |p| p.eq_ignore_ascii_case(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"),
+            |_| false,
+        );
+        assert_eq!(
+            t5,
+            TerminalTarget::PowerShellBlack(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".into())
+        );
+
+        // 6. RunAs PowerShell helper escapes single quotes cleanly.
+        assert_eq!(
+            format_runas_start_process_cmd(r"C:\Users\O'Neil\wt.exe", false),
+            r"Start-Process 'C:\Users\O''Neil\wt.exe' -Verb RunAs"
+        );
+        assert!(format_runas_start_process_cmd("powershell.exe", true).contains("BackgroundColor=''Black''"));
     }
 }

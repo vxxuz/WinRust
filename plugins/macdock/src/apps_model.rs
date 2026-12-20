@@ -28,6 +28,8 @@ const PAD_X_DIP: f32 = 16.0; // component.apps_window.pad_x_dip
 const PAD_Y_DIP: f32 = 12.0; // component.apps_window.pad_y_dip
 const CELL_W_REF_DIP: f32 = 105.6; // component.apps_window.cell_w_ref_dip
 const CELL_H_DIP: f32 = 88.0; // component.apps_window.cell_h_dip
+/// Vertical row height in DIP for full-name single-column `Search Results` rows.
+pub const SEARCH_ROW_H_DIP: f32 = 44.0;
 const SECTION_DIVIDER_OFFSET_DIP: f32 = 6.0; // component.apps_window.section_divider_offset_dip
 const RECENT_DIVIDER_OFFSET_DIP: f32 = 7.0; // component.apps_window.recent_divider_offset_dip
 const MIN_WORK_W_DIP: f32 = 320.0;
@@ -429,6 +431,29 @@ pub enum SectionKind {
     Recent,
     Letter(char),
     SearchResults,
+}
+
+impl SectionKind {
+    /// Returns `true` when this section renders as a 1-column vertical full-name list.
+    pub const fn is_list(self) -> bool {
+        matches!(self, Self::SearchResults)
+    }
+
+    pub const fn cols_for(self, grid_cols: usize) -> usize {
+        if self.is_list() {
+            1
+        } else {
+            grid_cols
+        }
+    }
+
+    pub const fn row_h(self) -> f32 {
+        if self.is_list() {
+            SEARCH_ROW_H_DIP
+        } else {
+            CELL_H_DIP
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1128,8 +1153,10 @@ fn layout_sections(
         };
         let header_y = cursor_y;
         let grid_y = header_y + APPS_SECTION_HEADER_H_DIP;
-        let rows = items.len().div_ceil(cols);
-        let bottom_y = grid_y + rows as f32 * CELL_H_DIP;
+        let sec_cols = kind.cols_for(cols);
+        let row_h = kind.row_h();
+        let rows = items.len().div_ceil(sec_cols);
+        let bottom_y = grid_y + rows as f32 * row_h;
         let first_cell = cell_off;
         cell_off += items.len();
         cursor_y = bottom_y;
@@ -1209,7 +1236,8 @@ pub fn locate_cell(
     if local >= sec.items.len() {
         return None;
     }
-    Some((s, local / cols, local % cols))
+    let sec_cols = sec.kind.cols_for(cols);
+    Some((s, local / sec_cols, local % sec_cols))
 }
 
 pub fn cell_xy(
@@ -1219,10 +1247,13 @@ pub fn cell_xy(
     cell_w: f32,
 ) -> Option<(f32, f32)> {
     let (s, row, col) = locate_cell(layout, cell_idx, cols)?;
-    Some((
-        col as f32 * cell_w,
-        layout.sections[s].grid_y + row as f32 * CELL_H_DIP,
-    ))
+    let sec = &layout.sections[s];
+    let x = if sec.kind.is_list() {
+        0.0
+    } else {
+        col as f32 * cell_w
+    };
+    Some((x, sec.grid_y + row as f32 * sec.kind.row_h()))
 }
 
 pub fn app_index_of(layout: &GroupedLayout, cell_idx: usize) -> Option<usize> {
@@ -1278,15 +1309,18 @@ pub fn move_selection(
                 (s, row - 1)
             } else if s > 0 {
                 let ps = s - 1;
-                (ps, layout.sections[ps].items.len().div_ceil(cols) - 1)
+                let pcols = layout.sections[ps].kind.cols_for(cols);
+                (ps, layout.sections[ps].items.len().div_ceil(pcols) - 1)
             } else {
                 return (cur, Some(want));
             };
-            (clamp_into_row(&layout.sections[ts], tr, cols, want), Some(want))
+            let tcols = layout.sections[ts].kind.cols_for(cols);
+            (clamp_into_row(&layout.sections[ts], tr, tcols, want), Some(want))
         }
         NavDir::Down => {
             let want = desired_col.unwrap_or(col);
-            let rows = layout.sections[s].items.len().div_ceil(cols);
+            let scols = layout.sections[s].kind.cols_for(cols);
+            let rows = layout.sections[s].items.len().div_ceil(scols);
             let (ts, tr) = if row + 1 < rows {
                 (s, row + 1)
             } else if s + 1 < layout.sections.len() {
@@ -1294,7 +1328,8 @@ pub fn move_selection(
             } else {
                 return (cur, Some(want));
             };
-            (clamp_into_row(&layout.sections[ts], tr, cols, want), Some(want))
+            let tcols = layout.sections[ts].kind.cols_for(cols);
+            (clamp_into_row(&layout.sections[ts], tr, tcols, want), Some(want))
         }
     }
 }
@@ -1315,16 +1350,19 @@ pub fn move_selection_by_y(
         return (0, None);
     };
     let want = desired_col.unwrap_or(cur_col);
-    let cur_y = layout.sections[cur_s].grid_y + cur_row as f32 * CELL_H_DIP;
+    let cur_sec = &layout.sections[cur_s];
+    let cur_y = cur_sec.grid_y + cur_row as f32 * cur_sec.kind.row_h();
     let target_y = if delta_y.is_finite() { cur_y + delta_y } else { cur_y };
     let mut best: Option<(f32, usize)> = None;
     for sec in &layout.sections {
-        let rows = sec.items.len().div_ceil(cols);
+        let scols = sec.kind.cols_for(cols);
+        let row_h = sec.kind.row_h();
+        let rows = sec.items.len().div_ceil(scols);
         for row in 0..rows {
-            let ry = sec.grid_y + row as f32 * CELL_H_DIP;
+            let ry = sec.grid_y + row as f32 * row_h;
             let dist = (ry - target_y).abs();
             if best.is_none_or(|(bd, _)| dist < bd) {
-                best = Some((dist, clamp_into_row(sec, row, cols, want)));
+                best = Some((dist, clamp_into_row(sec, row, scols, want)));
             }
         }
     }
@@ -1343,12 +1381,13 @@ pub fn ensure_visible(
         return clamped;
     };
     let sec = &layout.sections[s];
-    let cell_y = sec.grid_y + row as f32 * CELL_H_DIP;
+    let row_h = sec.kind.row_h();
+    let cell_y = sec.grid_y + row as f32 * row_h;
     let top_anchor = if row == 0 { sec.header_y } else { cell_y };
     let next = if top_anchor < clamped {
         (top_anchor - 4.0).max(0.0)
-    } else if cell_y + CELL_H_DIP > clamped + view_h {
-        (cell_y + CELL_H_DIP - view_h + 8.0).min(layout.max_scroll)
+    } else if cell_y + row_h > clamped + view_h {
+        (cell_y + row_h - view_h + 8.0).min(layout.max_scroll)
     } else {
         clamped
     };
@@ -1672,6 +1711,7 @@ mod tests {
         });
         assert_eq!(search.sections.len(), 1);
         assert_eq!(search.sections[0].kind, SectionKind::SearchResults);
+        assert!(search.sections[0].kind.is_list());
         assert_eq!(search.sections[0].header_key, "Search Results");
         let s_order: Vec<&str> = search.sections[0].items.iter().map(|&i| apps[i].spec.as_str()).collect();
         assert_eq!(s_order, vec![
@@ -1679,6 +1719,17 @@ mod tests {
             "shell:AppsFolder\\alpha.b",
             "shell:AppsFolder\\beta",
         ]);
+        // Search results use a 1-column vertical list (full app names, no horizontal grid cutoff).
+        assert_eq!(locate_cell(&search, 0, m.cols), Some((0, 0, 0)));
+        assert_eq!(locate_cell(&search, 1, m.cols), Some((0, 1, 0)));
+        assert_eq!(locate_cell(&search, 2, m.cols), Some((0, 2, 0)));
+        assert_eq!(cell_xy(&search, 0, m.cols, m.cell_w), Some((0.0, 34.0)));
+        assert_eq!(cell_xy(&search, 1, m.cols, m.cell_w), Some((0.0, 34.0 + SEARCH_ROW_H_DIP)));
+        assert_eq!(cell_xy(&search, 2, m.cols, m.cell_w), Some((0.0, 34.0 + 2.0 * SEARCH_ROW_H_DIP)));
+        assert_eq!(search.sections[0].bottom_y, 34.0 + 3.0 * SEARCH_ROW_H_DIP);
+        assert_eq!(move_selection(&search, m.cols, 0, Some(0), NavDir::Down), (1, Some(0)));
+        assert_eq!(move_selection(&search, m.cols, 1, Some(0), NavDir::Down), (2, Some(0)));
+        assert_eq!(move_selection(&search, m.cols, 2, Some(0), NavDir::Up), (1, Some(0)));
     }
 
     #[test]

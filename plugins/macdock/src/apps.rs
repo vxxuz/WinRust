@@ -17,7 +17,7 @@ use crate::apps_model::{
     app_index_of, build_layout, cell_xy, compute_dock_aligned_metrics, compute_window_metrics_px,
     default_window_metrics, ensure_visible, locate_cell, move_selection, move_selection_by_y,
     step_escape, visible_section_range, AppMeta, EscapeOutcome, GroupedLayout, NavDir, Section,
-    WindowMetrics, DOCK_ABOVE_GAP_DIP,
+    WindowMetrics, DOCK_ABOVE_GAP_DIP, SEARCH_ROW_H_DIP,
 };
 use crate::flyout::{rgba4, white, Cmd, Content, Ui, GLASS_R, MARGIN};
 use crate::i18n::t;
@@ -61,6 +61,9 @@ const LIST_Y: f32 = APPS_LIST_Y_DIP; // component.apps_window.list_y_dip (40.0)
 const CELL_H: f32 = 88.0; // component.apps_window.cell_h_dip
 const ICON: f32 = 46.0; // component.apps_window.icon_dip
 const LABEL_SIZE: f32 = 14.0; // component.apps_window.label_size_dip
+const SEARCH_ROW_ICON: f32 = 28.0;
+const SEARCH_ROW_LABEL_SIZE: f32 = 13.5;
+const SEARCH_ROW_R: f32 = 8.0;
 const SECTION_HEADER_SIZE: f32 = 13.0; // component.apps_window.section_header_size_dip
 const SECTION_COUNT_SIZE: f32 = 11.5; // component.apps_window.section_count_size_dip
 const FOCUS_R: f32 = 10.0; // component.apps_window.focus_radius_dip
@@ -457,8 +460,13 @@ impl Apps {
     fn open_popup(&mut self, cell_idx: usize, spec: String) {
         let cw = self.metrics.content_w;
         let (cx, cy) = cell_xy(&self.layout, cell_idx, self.cols, self.metrics.cell_w).unwrap_or((0.0, 0.0));
-        let raw_x = cx + self.metrics.cell_w * 0.7;
-        let raw_y = LIST_Y - self.scroll + cy + 32.0;
+        let is_list = self.layout.sections.first().is_some_and(|s| s.kind.is_list());
+        let raw_x = if is_list {
+            (cw - POPUP_W) * 0.5
+        } else {
+            cx + self.metrics.cell_w * 0.7
+        };
+        let raw_y = LIST_Y - self.scroll + cy + if is_list { 28.0 } else { 32.0 };
         let max_x = (cw - POPUP_W - 4.0).max(0.0);
         let max_y = (self.height - POPUP_H - 4.0).max(0.0);
         let x = raw_x.clamp(4.0_f32.min(max_x), max_x);
@@ -614,6 +622,67 @@ impl Apps {
         ui.app_label(x + cell_w / 2.0, iy + ICON + 7.0, a.display_name(), LABEL_SIZE, self.label_ink(), cell_w - 8.0);
     }
 
+    fn draw_search_row(&self, ui: &mut Ui, cell_idx: usize, ai: usize, y: f32, cw: f32) {
+        let a = &self.apps[ai];
+        let id = ID_APP + cell_idx as u32;
+        let rx = 2.0;
+        let ry = y + 1.0;
+        let rw = (cw - 4.0).max(1.0);
+        let rh = SEARCH_ROW_H_DIP - 2.0;
+        let hov = ui.hit(id, rx, ry, rw, rh);
+        let popup_here = self.popup.as_ref().is_some_and(|m| m.cell_idx == cell_idx);
+        let selected = self.kb && cell_idx == self.sel;
+
+        if selected {
+            if self.high_contrast {
+                ui.outline(rx, ry, rw, rh, SEARCH_ROW_R, HC_FOCUS_RING_WIDTH_DIP, self.focus_ring_color());
+            } else {
+                let fill = rgba4(if self.effective_dark() { COLOR_APPS_FOCUS_FILL_DARK } else { COLOR_APPS_FOCUS_FILL_LIGHT });
+                ui.fill(rx, ry, rw, rh, SEARCH_ROW_R, fill);
+                ui.outline(rx, ry, rw, rh, SEARCH_ROW_R, FOCUS_RING_WIDTH_DIP, self.focus_ring_color());
+            }
+        } else if popup_here {
+            if self.high_contrast {
+                ui.outline(rx, ry, rw, rh, SEARCH_ROW_R, HC_BORDER_WIDTH_DIP, self.hc_border());
+            } else {
+                ui.fill(rx, ry, rw, rh, SEARCH_ROW_R, self.ink(0x14));
+                ui.outline(rx, ry, rw, rh, SEARCH_ROW_R, 1.0, self.ink(0x32));
+            }
+        } else if hov {
+            if self.high_contrast {
+                ui.outline(rx, ry, rw, rh, SEARCH_ROW_R, 1.0, self.hc_border());
+            } else {
+                ui.fill(rx, ry, rw, rh, SEARCH_ROW_R, self.ink(0x14));
+            }
+        }
+
+        let ix = rx + 10.0;
+        let iy = y + (SEARCH_ROW_H_DIP - SEARCH_ROW_ICON) / 2.0;
+        match &a.icon {
+            Some(img) => {
+                ui.image(img, ix, iy, SEARCH_ROW_ICON, SEARCH_ROW_ICON);
+                if self.high_contrast {
+                    ui.outline(ix + 1.0, iy + 1.0, SEARCH_ROW_ICON - 2.0, SEARCH_ROW_ICON - 2.0, 6.0, HC_BORDER_WIDTH_DIP, self.hc_border());
+                }
+            }
+            None => {
+                if self.high_contrast {
+                    ui.outline(ix + 1.0, iy + 1.0, SEARCH_ROW_ICON - 2.0, SEARCH_ROW_ICON - 2.0, 6.0, HC_BORDER_WIDTH_DIP, self.hc_border());
+                } else {
+                    ui.fill(ix + 2.0, iy + 2.0, SEARCH_ROW_ICON - 4.0, SEARCH_ROW_ICON - 4.0, 6.0, self.ink(0x1F));
+                }
+            }
+        }
+        if ui.pressed == Some(id) {
+            ui.fill(ix + 1.5, iy + 1.5, SEARCH_ROW_ICON - 3.0, SEARCH_ROW_ICON - 3.0, 6.0, (0, 0, 0, 0x55));
+        }
+
+        let tx = ix + SEARCH_ROW_ICON + 12.0;
+        let max_w = (rx + rw - tx - 10.0).max(40.0);
+        let weight = if selected { 600 } else { 500 };
+        ui.text_mid(tx, y + SEARCH_ROW_H_DIP / 2.0, a.display_name(), SEARCH_ROW_LABEL_SIZE, weight, self.label_ink(), max_w);
+    }
+
     fn draw_section(&self, ui: &mut Ui, sec: &Section, base: f32, cw: f32, view: f32) {
         if let Some(dy) = sec.divider_y {
             let y = base + dy;
@@ -630,11 +699,22 @@ impl Apps {
             ui.text_mid(2.0, cy, t(sec.header_key), SECTION_HEADER_SIZE, 600, self.header_ink(), title_max);
             ui.text_mid(cw - 2.0 - count_w, cy, &count_s, SECTION_COUNT_SIZE, 400, self.count_ink(), 0.0);
         }
+        let vis_top = self.scroll - 2.0;
+        let vis_bot = self.scroll + view + 2.0;
+        if sec.kind.is_list() {
+            let row_h = SEARCH_ROW_H_DIP;
+            let rows = sec.items.len();
+            let r_start = (((vis_top - sec.grid_y) / row_h).floor().max(0.0) as usize).min(rows);
+            let r_end = (((vis_bot - sec.grid_y) / row_h).ceil().max(0.0) as usize).min(rows);
+            for row in r_start..r_end {
+                let y = base + sec.grid_y + row as f32 * row_h;
+                self.draw_search_row(ui, sec.first_cell + row, sec.items[row], y, cw);
+            }
+            return;
+        }
         let cols = self.cols.max(1);
         let cell_w = cw / cols as f32;
         let rows = sec.items.len().div_ceil(cols);
-        let vis_top = self.scroll - 2.0;
-        let vis_bot = self.scroll + view + 2.0;
         let r_start = (((vis_top - sec.grid_y) / CELL_H).floor().max(0.0) as usize).min(rows);
         let r_end = (((vis_bot - sec.grid_y) / CELL_H).ceil().max(0.0) as usize).min(rows);
         for row in r_start..r_end {
