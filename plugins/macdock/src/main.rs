@@ -1015,6 +1015,7 @@ impl App {
                     self.close_flyout();
                     match cmd {
                         flyout::Cmd::Launch(t) => shell::launch(&t),
+                        flyout::Cmd::LaunchAdmin(t) => shell::launch_admin(&t),
                         flyout::Cmd::Pin(t) => self.dock.pin(&t),
                         flyout::Cmd::Copy(s) => {
                             shell::copy_text(&s);

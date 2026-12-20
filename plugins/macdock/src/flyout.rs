@@ -148,6 +148,8 @@ pub enum Cmd {
     Close,
     /// close and open this target (ms-settings: page, app)
     Launch(String),
+    /// close and open this app elevated (Run as administrator)
+    LaunchAdmin(String),
     /// close and execute a Power Button flyout action (`R6`, `DSG4-M07`)
     Power(crate::fly_power::PowerMenuAction),
     /// close and keep this app in the dock

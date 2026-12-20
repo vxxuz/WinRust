@@ -78,12 +78,12 @@ const NOTCH: f32 = CELL_H;
 const TOUCH: f32 = 0.55;
 const TOUCH_END_MS: u128 = 90;
 
-// Inline RMB popup menu (`component.popup_menu`, Option A — zero edits to `menu.rs`/`flyout.rs`).
-const POPUP_W: f32 = 200.0; // component.popup_menu.min_width_dip
+// Inline RMB popup menu (`component.popup_menu`, Option A — Open / Run as administrator / Keep in Dock).
+const POPUP_W: f32 = 224.0;
 const POPUP_PAD: f32 = 5.0; // component.popup_menu.pad_dip
 const POPUP_ITEM_H: f32 = 28.0; // component.popup_menu.item_height_dip
 const POPUP_SEP_H: f32 = 11.0; // component.popup_menu.separator_height_dip
-const POPUP_H: f32 = POPUP_PAD * 2.0 + POPUP_ITEM_H * 2.0 + POPUP_SEP_H; // 77.0 DIP
+const POPUP_H: f32 = POPUP_PAD * 2.0 + POPUP_ITEM_H * 3.0 + POPUP_SEP_H; // 105.0 DIP
 const POPUP_R: f32 = 10.0; // component.popup_menu.corner_radius_dip
 const POPUP_ITEM_R: f32 = 5.0; // component.popup_menu.item_hover_radius_dip
 const POPUP_BORDER_W: f32 = 0.8; // component.popup_menu.border_width_dip
@@ -96,6 +96,7 @@ const ID_MORE: u32 = 2;
 const ID_POPUP_BACKDROP: u32 = 50;
 const ID_POPUP_OPEN: u32 = 51;
 const ID_POPUP_PIN: u32 = 52;
+const ID_POPUP_RUN_ADMIN: u32 = 53;
 const ID_APP: u32 = 100; // 100.. global flat cell index in `layout`
 
 #[derive(Clone, Debug, PartialEq)]
@@ -478,6 +479,14 @@ impl Apps {
         let Some(menu) = self.popup.take() else { return Cmd::None };
         match id {
             ID_POPUP_OPEN => Self::launch_spec(menu.spec),
+            ID_POPUP_RUN_ADMIN => {
+                if menu.spec == "macdock:settings" {
+                    Cmd::Settings
+                } else {
+                    remember(&menu.spec);
+                    Cmd::LaunchAdmin(menu.spec)
+                }
+            }
             ID_POPUP_PIN => {
                 if menu.spec == "macdock:settings" {
                     Cmd::Settings
@@ -810,30 +819,50 @@ impl Apps {
         if open_hot {
             ui.fill(ix, y0, iw, POPUP_ITEM_H, POPUP_ITEM_R, hover_bg);
         }
+        let open_fg = if open_hot { hover_fg } else { fg };
+        ui.glyph(px + 20.0, y0 + POPUP_ITEM_H / 2.0, '\u{E8A7}', 11.5, open_fg);
         ui.text_mid(
-            px + 17.0,
+            px + 31.0,
             y0 + POPUP_ITEM_H / 2.0,
             t("Open"),
             12.2,
             if open_hot { 600 } else { 400 },
-            if open_hot { hover_fg } else { fg },
-            iw - 24.0,
+            open_fg,
+            iw - 38.0,
         );
 
-        let sep_y = y0 + POPUP_ITEM_H + POPUP_SEP_H / 2.0;
-        ui.line(px + 10.0, sep_y, px + POPUP_W - 10.0, sep_y, 1.0, sep);
-
-        let y1 = y0 + POPUP_ITEM_H + POPUP_SEP_H;
-        let hit_pin = ui.hit(ID_POPUP_PIN, ix, y1, iw, POPUP_ITEM_H);
-        let pin_hot = menu.hover == Some(ID_POPUP_PIN) || (menu.hover.is_none() && hit_pin);
-        if pin_hot {
+        let y1 = y0 + POPUP_ITEM_H;
+        let hit_admin = ui.hit(ID_POPUP_RUN_ADMIN, ix, y1, iw, POPUP_ITEM_H);
+        let admin_hot = menu.hover == Some(ID_POPUP_RUN_ADMIN) || (menu.hover.is_none() && hit_admin);
+        if admin_hot {
             ui.fill(ix, y1, iw, POPUP_ITEM_H, POPUP_ITEM_R, hover_bg);
         }
-        let pin_fg = if pin_hot { hover_fg } else { fg };
-        ui.glyph(px + 20.0, y1 + POPUP_ITEM_H / 2.0, '\u{E718}', 11.5, pin_fg);
+        let admin_fg = if admin_hot { hover_fg } else { fg };
+        ui.glyph(px + 20.0, y1 + POPUP_ITEM_H / 2.0, '\u{E83D}', 11.5, admin_fg);
         ui.text_mid(
             px + 31.0,
             y1 + POPUP_ITEM_H / 2.0,
+            t("Run as administrator"),
+            12.2,
+            if admin_hot { 600 } else { 400 },
+            admin_fg,
+            iw - 38.0,
+        );
+
+        let sep_y = y1 + POPUP_ITEM_H + POPUP_SEP_H / 2.0;
+        ui.line(px + 10.0, sep_y, px + POPUP_W - 10.0, sep_y, 1.0, sep);
+
+        let y2 = y1 + POPUP_ITEM_H + POPUP_SEP_H;
+        let hit_pin = ui.hit(ID_POPUP_PIN, ix, y2, iw, POPUP_ITEM_H);
+        let pin_hot = menu.hover == Some(ID_POPUP_PIN) || (menu.hover.is_none() && hit_pin);
+        if pin_hot {
+            ui.fill(ix, y2, iw, POPUP_ITEM_H, POPUP_ITEM_R, hover_bg);
+        }
+        let pin_fg = if pin_hot { hover_fg } else { fg };
+        ui.glyph(px + 20.0, y2 + POPUP_ITEM_H / 2.0, '\u{E718}', 11.5, pin_fg);
+        ui.text_mid(
+            px + 31.0,
+            y2 + POPUP_ITEM_H / 2.0,
             t("Keep in Dock"),
             12.2,
             if pin_hot { 600 } else { 400 },
@@ -966,14 +995,14 @@ impl Content for Apps {
 
     fn hover(&mut self, id: Option<u32>) {
         if let Some(menu) = self.popup.as_mut() {
-            menu.hover = id.filter(|&i| i == ID_POPUP_OPEN || i == ID_POPUP_PIN);
+            menu.hover = id.filter(|&i| i == ID_POPUP_OPEN || i == ID_POPUP_RUN_ADMIN || i == ID_POPUP_PIN);
         }
     }
 
     fn click(&mut self, id: u32, _fx: f32) -> Cmd {
         if self.popup.is_some() {
             return match id {
-                ID_POPUP_OPEN | ID_POPUP_PIN => self.activate_popup(id),
+                ID_POPUP_OPEN | ID_POPUP_RUN_ADMIN | ID_POPUP_PIN => self.activate_popup(id),
                 _ => {
                     self.popup = None;
                     Cmd::None
@@ -999,7 +1028,7 @@ impl Content for Apps {
             self.popup = None;
             return Cmd::None;
         }
-        if id == ID_POPUP_OPEN || id == ID_POPUP_PIN {
+        if id == ID_POPUP_OPEN || id == ID_POPUP_RUN_ADMIN || id == ID_POPUP_PIN {
             return Cmd::None;
         }
         let Some(cell_idx) = id.checked_sub(ID_APP).map(|i| i as usize) else {
@@ -1060,9 +1089,18 @@ impl Content for Apps {
 
     fn key(&mut self, vk: u32) -> Cmd {
         if let Some(menu) = self.popup.as_mut() {
+            const ORDER: [u32; 3] = [ID_POPUP_OPEN, ID_POPUP_RUN_ADMIN, ID_POPUP_PIN];
             match vk {
-                0x26 => menu.hover = Some(ID_POPUP_OPEN),
-                0x28 => menu.hover = Some(ID_POPUP_PIN),
+                0x26 => {
+                    let cur = menu.hover.and_then(|id| ORDER.iter().position(|&x| x == id));
+                    let next = cur.map_or(ORDER.len() - 1, |i| if i == 0 { ORDER.len() - 1 } else { i - 1 });
+                    menu.hover = Some(ORDER[next]);
+                }
+                0x28 => {
+                    let cur = menu.hover.and_then(|id| ORDER.iter().position(|&x| x == id));
+                    let next = cur.map_or(0, |i| (i + 1) % ORDER.len());
+                    menu.hover = Some(ORDER[next]);
+                }
                 _ => {}
             }
             return Cmd::None;
@@ -1208,6 +1246,10 @@ mod tests {
         // Esc dismisses popup first without touching search focus.
         assert!(matches!(a.escape(), Cmd::None));
         assert!(a.popup.is_none() && a.focus);
+        // Right-click -> Run as administrator emits Cmd::LaunchAdmin.
+        assert!(matches!(a.right_click(ID_APP), Cmd::None));
+        assert!(matches!(a.click(ID_POPUP_RUN_ADMIN, 0.0), Cmd::LaunchAdmin(_)));
+        assert!(a.popup.is_none());
         // Right-click -> Keep in Dock emits Cmd::Pin.
         assert!(matches!(a.right_click(ID_APP), Cmd::None));
         assert!(matches!(a.click(ID_POPUP_PIN, 0.0), Cmd::Pin(_)));

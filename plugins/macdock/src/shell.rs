@@ -521,6 +521,11 @@ pub fn launch(target: &str) {
     let _ = crate::winrust_adapter::launch_deelevated(target, None);
 }
 
+/// Launches an app elevated (`Run as administrator`) from the `Apps` context menu (`SEC-02`).
+pub fn launch_admin(target: &str) {
+    let _ = crate::winrust_adapter::launch_as_admin(target);
+}
+
 /// Whether the file's type has an app registered to open it.
 #[cfg(test)]
 fn has_handler(path: &str) -> bool {

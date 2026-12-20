@@ -1162,6 +1162,65 @@ pub fn launch_deelevated(target: &str, args: Option<&str>) -> bool {
     }
 }
 
+/// Expands known-folder GUID prefixes inside `shell:AppsFolder\{GUID}\...` into a filesystem path
+/// when `PKEY_Link_TargetParsingPath` is unavailable (pure-Rust, testable on Linux & Windows).
+pub fn expand_appsfolder_known_folder(
+    spec: &str,
+    program_files: Option<&str>,
+    program_files_x86: Option<&str>,
+    system_root: Option<&str>,
+) -> Option<String> {
+    let clean = spec.trim().trim_matches('"').replace('/', "\\");
+    let rest = if clean.len() > 17 && clean[..17].eq_ignore_ascii_case("shell:appsfolder\\") {
+        &clean[17..]
+    } else {
+        return None;
+    };
+    let (guid, tail) = rest.split_once('\\')?;
+    if tail.is_empty() || tail.contains("..") {
+        return None;
+    }
+    let base = match guid.to_ascii_uppercase().as_str() {
+        "{6D809377-6AF0-444B-8957-A3773F02200E}" | "{905E63B6-C1BF-494E-B29C-65B732D3D21A}" => {
+            program_files?.trim_end_matches(['\\', '/']).to_string()
+        }
+        "{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}" => {
+            program_files_x86?.trim_end_matches(['\\', '/']).to_string()
+        }
+        "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}" => {
+            format!("{}\\System32", system_root?.trim_end_matches(['\\', '/']))
+        }
+        "{D65231B0-B2F1-4857-A4CE-A8E7C6EA7D27}" => {
+            format!("{}\\SysWOW64", system_root?.trim_end_matches(['\\', '/']))
+        }
+        "{F38BF404-1D43-42F2-9305-67DE0B28FC23}" => {
+            system_root?.trim_end_matches(['\\', '/']).to_string()
+        }
+        _ => return None,
+    };
+    Some(format!("{base}\\{tail}"))
+}
+
+/// Launches an app explicitly elevated (`Run as administrator`) from the `Apps` context menu.
+/// Resolves `shell:AppsFolder\...` shortcuts to their underlying `.exe` whenever possible so
+/// elevation works reliably even when `explorer.exe` is not the active shell (`R4`), with zero raw
+/// `ShellExecuteW` calls (`SEC-02`).
+pub fn launch_as_admin(target: &str) -> bool {
+    let clean = target.trim().trim_matches('"');
+    if clean.is_empty() || clean.contains('\0') || is_unc_path(clean) {
+        log_diagnostic(&format!("SEC-02: rejected launch_as_admin target={clean}"));
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        win32::launch_as_admin_win32(clean)
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
 /// Opens `%APPDATA%\MacDock\config.json` strictly unelevated (`DSG-M07`, `SEC-02`).
 pub fn open_config_unelevated() -> bool {
     let cfg_path = crate::config::path();
@@ -1894,6 +1953,87 @@ mod win32 {
         }
     }
 
+    pub(super) fn launch_as_admin_win32(clean: &str) -> bool {
+        struct MtaComGuard(bool);
+        impl MtaComGuard {
+            fn init() -> Self {
+                use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+                let ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
+                Self(ok)
+            }
+        }
+        impl Drop for MtaComGuard {
+            fn drop(&mut self) {
+                if self.0 {
+                    unsafe { windows::Win32::System::Com::CoUninitialize() };
+                }
+            }
+        }
+
+        let owned = clean.to_string();
+        spawn_guarded("apps-launch-admin", move || {
+            let _com = MtaComGuard::init();
+            let arke_exe = resolve_installed_arke_exe();
+            let resolved = if let Some((exe, _)) =
+                resolve_arke_launch_redirect(&owned, arke_exe.as_deref(), false, false)
+            {
+                exe
+            } else if let Some(t) = resolve_lnk_target(&owned).filter(|s| !s.trim().is_empty()) {
+                t
+            } else {
+                let pf = std::env::var("ProgramFiles").ok();
+                let pf86 = std::env::var("ProgramFiles(x86)").ok();
+                let sr = std::env::var("SystemRoot").ok();
+                expand_appsfolder_known_folder(&owned, pf.as_deref(), pf86.as_deref(), sr.as_deref())
+                    .filter(|p| Path::new(p).is_file())
+                    .unwrap_or_else(|| owned.clone())
+            };
+
+            let resolved_path = Path::new(&resolved);
+            let is_direct_exe = resolved_path.is_file()
+                && resolved_path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+
+            if is_direct_exe && is_process_elevated() {
+                let mut cmd = std::process::Command::new(resolved_path);
+                if let Some(dir) = resolved_path.parent().filter(|p| p.is_dir()) {
+                    cmd.current_dir(dir);
+                }
+                if cmd.spawn().is_ok() {
+                    return;
+                }
+            }
+
+            let ps = std::env::var_os("SystemRoot")
+                .map(PathBuf::from)
+                .map(|b| b.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+                .filter(|p| p.is_file())
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "powershell.exe".into());
+            let escaped = resolved.replace('\'', "''");
+            let wd_clause = if is_direct_exe {
+                resolved_path
+                    .parent()
+                    .filter(|p| p.is_dir())
+                    .map(|d| format!(" -WorkingDirectory '{}'", d.to_string_lossy().replace('\'', "''")))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let script = format!("Start-Process '{escaped}' -Verb RunAs{wd_clause}");
+            let _ = std::process::Command::new(ps)
+                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        });
+        true
+    }
+
     fn resolve_lnk_target(parsing: &str) -> Option<String> {
         use windows::core::{BSTR, PCWSTR};
         use windows::Win32::Storage::EnhancedStorage::PKEY_Link_TargetParsingPath;
@@ -2338,6 +2478,37 @@ mod tests {
         assert_eq!(classify_launch_target(r"C:\Users\a\Downloads", None), LaunchRoute::SessionUserShell);
         assert_eq!(classify_launch_target(r"\\attacker\share\x.exe", None), LaunchRoute::Rejected);
         assert_eq!(classify_launch_target("", None), LaunchRoute::Rejected);
+        assert!(!launch_as_admin(""));
+        assert!(!launch_as_admin(r"\\attacker\share\x.exe"));
+        assert_eq!(
+            expand_appsfolder_known_folder(
+                r"shell:AppsFolder\{6D809377-6AF0-444B-8957-A3773F02200E}\VideoLAN\VLC\vlc.exe",
+                Some(r"C:\Program Files"),
+                Some(r"C:\Program Files (x86)"),
+                Some(r"C:\Windows"),
+            )
+            .as_deref(),
+            Some(r"C:\Program Files\VideoLAN\VLC\vlc.exe")
+        );
+        assert_eq!(
+            expand_appsfolder_known_folder(
+                r"shell:AppsFolder\{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\cmd.exe",
+                Some(r"C:\Program Files"),
+                Some(r"C:\Program Files (x86)"),
+                Some(r"C:\Windows"),
+            )
+            .as_deref(),
+            Some(r"C:\Windows\System32\cmd.exe")
+        );
+        assert_eq!(
+            expand_appsfolder_known_folder(
+                r"shell:AppsFolder\{6D809377-6AF0-444B-8957-A3773F02200E}\..\evil.exe",
+                Some(r"C:\Program Files"),
+                None,
+                None,
+            ),
+            None
+        );
     }
 
     #[test]
