@@ -90,6 +90,8 @@ const TIMER_BACKDROP_RECHECK: usize = 6;
 const TIMER_WALLPAPER: usize = 7;
 /// after a wallpaper change: look again while the new one fades in
 const TIMER_WALLPAPER_SETTLE: usize = 8;
+/// periodic content refresh for windows behind the dock when captured via PrintWindow fallback
+const TIMER_BACKDROP_POLL: usize = 9;
 /// debounce burst `HSHELL_WINDOWCREATED` / `HSHELL_WINDOWDESTROYED` events (40 ms)
 const TIMER_SHELL_DEBOUNCE: usize = 10;
 const HSHELL_WINDOWCREATED: usize = 1;
@@ -135,6 +137,8 @@ pub enum DockEv {
     BackdropReady, // the capture worker finished new strips
     /// look again shortly after windows changed: a window opening is still cloaked during its animation
     BackdropRecheck,
+    /// periodic content refresh for PrintWindow-captured windows overlapping the dock
+    BackdropPoll,
     /// files are being dragged over the dock (true) or left / were dropped (false)
     DragFiles(bool),
     /// files dropped at screen px (x, y)
@@ -211,6 +215,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 let _ = KillTimer(h, TIMER_BACKDROP);
                 ev(h, DockEv::BackdropTick);
             }
+            TIMER_BACKDROP_POLL => ev(h, DockEv::BackdropPoll),
             _ => {}
         },
         WM_DISPLAYCHANGE => ev(h, DockEv::DisplayChanged),
@@ -478,6 +483,7 @@ pub struct Dock {
     bd_due: (bool, bool), // backdrop events waiting for the next allowed repaint: (frames, layout)
     bd_last: f64,
     bd_timer: bool,
+    bd_poll_on: bool,
     wall_strip: Option<(windows::Win32::Foundation::RECT, usize, Pixmap)>, // the wallpaper under the plate, scaled once
     over: Option<Pixmap>, // icons, rim, labels: everything drawn over the glass
     glass_layer: Option<([u32; 6], Pixmap, i32, i32)>, // the finished glass, kept while the plate and what is behind stay put
@@ -575,12 +581,12 @@ impl Dock {
         if win10_fallback {
             cfg.live_glass = false;
         }
-        let backdrop = if win10_fallback || !cfg.live_glass { None } else { crate::backdrop::Backdrop::new(hwnd, display.primary) };
+        let backdrop = if !cfg.live_glass { None } else { crate::backdrop::Backdrop::new(hwnd, display.primary) };
         let (screen_w, screen_h, dpi) = display.dimensions();
         let now = Instant::now();
         Dock {
             hwnd, cfg, display, config_dirty: false, shell: Shell::default(), dpi, screen_w, screen_h, fit_b: f64::MAX,
-            win_w: 1.0, win_h: 1.0, items: Vec::new(), icons: HashMap::new(), surface: None, drawn: Vec::new(), frost: None, glass: None, system_dark: crate::sysctl::system_dark(), wall_settle: 0, wall_sig: (0, 0), backdrop, backdrop_gen: 0, bd_due: (false, false), bd_last: 0.0, bd_timer: false, behind: None, glass_layer: None, over: None, wall_strip: None,
+            win_w: 1.0, win_h: 1.0, items: Vec::new(), icons: HashMap::new(), surface: None, drawn: Vec::new(), frost: None, glass: None, system_dark: crate::sysctl::system_dark(), wall_settle: 0, wall_sig: (0, 0), backdrop, backdrop_gen: 0, bd_due: (false, false), bd_last: 0.0, bd_timer: false, bd_poll_on: false, behind: None, glass_layer: None, over: None, wall_strip: None,
             label: None, label_alpha: 0.0, menu_up: false, drag_files: false, label_at: (0.0, 0.0, 0.0, 0.0), hovered: None, plate_left: 0.0,
             plate_w: 0.0, seps: Vec::new(), running_now: HashMap::new(), clock: now, last_t: 0.0, awake: false, hidden: false,
             sig: String::new(), refreshes: 0, appbar: false, reserved: None,
@@ -647,7 +653,7 @@ impl Dock {
 
     fn log_dock_start(&self, auto_mode: AutoHideMode) {
         let line = format!(
-            "dock_start primary={} auto_hide={} auto_hide_mode={} hide_delay_ms={:.0} reserved={:?} items_len={} dpi={:.2} frost={} win10_fallback={}\n",
+            "dock_start primary={} auto_hide={} auto_hide_mode={} hide_delay_ms={:.0} reserved={:?} items_len={} dpi={:.2} frost={} live_glass={} backdrop_engine={} win10_fallback={}\n",
             self.display.primary,
             auto_mode.is_enabled(),
             auto_mode.as_str(),
@@ -656,6 +662,8 @@ impl Dock {
             self.items.len(),
             self.dpi,
             self.frost.is_some(),
+            self.cfg.live_glass,
+            self.backdrop.as_ref().map_or("none", |b| b.engine_name()),
             crate::backdrop::is_fallback_active(),
         );
         let dir = crate::config::dir();
@@ -756,6 +764,19 @@ impl Dock {
         self.cfg.auto_hide
     }
 
+    /// Physical height (px) reserved at the bottom edge of this dock's monitor (`0` when auto-hide is on).
+    pub fn reserved_strip_px(&self) -> i32 {
+        if self.cfg.effective_auto_hide_mode().is_enabled() {
+            0
+        } else {
+            ((self.plate_h() + self.bottom_gap() * 2.0) * self.dpi).round() as i32
+        }
+    }
+
+    pub fn is_fullscreen_hidden(&self) -> bool {
+        self.hidden
+    }
+
     /// Resting screen rectangle `(plate_rect_px, monitor_rect_px, dpi)` of the Dock plate (ignoring transient hover magnification / auto-hide slide).
     pub fn resting_plate_rect_px(&self) -> (windows::Win32::Foundation::RECT, windows::Win32::Foundation::RECT, f64) {
         let rest_w = self.width(|_| 1.0) + PAD_X * 2.0;
@@ -810,10 +831,12 @@ impl Dock {
             if let Some(b) = self.backdrop.as_mut() {
                 b.clear();
             }
-            if self.cfg.live_glass && self.backdrop.is_none() && !crate::winrust_adapter::is_win10_fallback() {
+            if self.cfg.live_glass && self.backdrop.is_none() {
                 self.backdrop = crate::backdrop::Backdrop::new(self.hwnd, self.display.primary);
             }
+            self.sync_backdrop_poll_timer();
             self.behind = None;
+            self.glass_layer = None;
             self.backdrop_gen += 1;
             self.drawn.clear();
             self.wake();
@@ -1032,6 +1055,10 @@ impl Dock {
             gfx::blur(&mut p, 1.0);
             p
         });
+        self.wall_strip = None;
+        self.behind = None;
+        self.glass_layer = None;
+        self.backdrop_gen += 1;
         self.drawn.clear();
         self.wake();
     }
@@ -1039,6 +1066,7 @@ impl Dock {
     pub fn set_fullscreen_hidden(&mut self, on: bool) {
         if self.hidden == on { return; }
         self.hidden = on;
+        self.sync_backdrop_poll_timer();
         self.drawn.clear();
         unsafe {
             let _ = ShowWindow(self.hwnd, if on { SW_HIDE } else { SW_SHOWNOACTIVATE });
@@ -2140,6 +2168,23 @@ impl Dock {
         None
     }
 
+    fn sync_backdrop_poll_timer(&mut self) {
+        let want = !self.hidden
+            && self.cfg.live_glass
+            && self.backdrop.as_ref().is_some_and(|b| b.needs_poll());
+        if want == self.bd_poll_on {
+            return;
+        }
+        unsafe {
+            if want {
+                SetTimer(self.hwnd, TIMER_BACKDROP_POLL, 180, None);
+            } else {
+                let _ = KillTimer(self.hwnd, TIMER_BACKDROP_POLL);
+            }
+        }
+        self.bd_poll_on = want;
+    }
+
     /// Take in what changed behind the plate; repaint only when the strip under it really changed.
     fn backdrop_tick(&mut self) {
         let (frames, layout) = std::mem::take(&mut self.bd_due);
@@ -2153,6 +2198,7 @@ impl Dock {
             unsafe { SetTimer(self.hwnd, TIMER_BACKDROP_RECHECK, 400, None) };
         }
         let ch = !self.hidden && b.update(b.region());
+        self.sync_backdrop_poll_timer();
         if ch {
             self.backdrop_gen += 1;
             self.wake();
@@ -2634,17 +2680,16 @@ impl Dock {
                     }
                 }
             }
-            let wgc_off = crate::backdrop::is_fallback_active();
             if is_hc {
                 let hc_fill = if is_hc_dark { vt::COLOR_HC_DARK_BG } else { vt::COLOR_HC_LIGHT_BG };
                 let mut paint = Paint { anti_alias: true, ..Default::default() };
                 paint.set_color(vt::rgba8_to_bgra_color(hc_fill));
                 pm.fill_path(plate, &paint, FillRule::Winding, base, None);
             } else {
-                // CEO-DIR-2026-12-17-TRANSPARENT: preserve async wallpaper frost (`self.glass` / `self.frost`)
-                // even when WGC is off (`VBoxSVGA` / Win10: 0 yellow borders). Only when both `glass_layer` and
-                // `frost` are unavailable and `dock_tint == "none"` draw the 42% translucent Liquid Glass plate.
-                let use_live_wgc = !wgc_off && self.cfg.live_glass;
+                // Live Liquid Glass: composites real-time app windows behind the dock (WGC on real Win11 GPUs,
+                // or off-UI PrintWindow(PW_RENDERFULLCONTENT) on VirtualBox/VBoxSVGA/low-VRAM/Win10) over the
+                // desktop wallpaper strip before applying curved Liquid Glass lens refraction.
+                let use_live_backdrop = self.cfg.live_glass;
                 let region = windows::Win32::Foundation::RECT {
                     left: (win_x * dpi).floor() as i32,
                     top: ((win_y + plate_top) * dpi).floor() as i32,
@@ -2653,7 +2698,7 @@ impl Dock {
                 };
                 let glass_id = self.glass.as_ref().map_or(0, |g| g.data().as_ptr() as usize);
                 let cached = self.behind.as_ref().is_some_and(|c| c.0 == region && c.1 == self.backdrop_gen && c.2 == glass_id)
-                    && self.backdrop.as_ref().filter(|_| use_live_wgc).is_none_or(|b| b.region() == region);
+                    && self.backdrop.as_ref().filter(|_| use_live_backdrop).is_none_or(|b| b.region() == region);
                 if !cached {
                     self.behind = None;
                 }
@@ -2668,7 +2713,7 @@ impl Dock {
                         self.wall_strip = Some((region, glass_id, strip));
                     }
                     let mut comp = self.wall_strip.as_ref()?.2.clone();
-                    if let Some(b) = self.backdrop.as_mut().filter(|_| use_live_wgc) {
+                    if let Some(b) = self.backdrop.as_mut().filter(|_| use_live_backdrop) {
                         if self.hidden {
                             b.clear();
                         } else {
@@ -2690,6 +2735,8 @@ impl Dock {
                     ((win_x * dpi * 16.0) as u32) ^ ((win_y * dpi * 16.0) as u32).rotate_left(16), (self.backdrop_gen as u32) ^ (glass_id as u32),
                 ];
                 if !fresh_used(&self.glass_layer, &gkey) || self.glass_layer.is_none() {
+                    let wx_px = (win_x * dpi).round() as i32;
+                    let wy_px = (win_y * dpi).round() as i32;
                     self.glass_layer = self.behind.as_ref().map(|c| &c.3).and_then(|g| {
                         gfx::liquid_glass(
                             g, pl * d, (pt + slide as f32) * d, pwid * d, phgt * d, RADIUS as f32 * d, 16.0 * d,
@@ -2698,6 +2745,9 @@ impl Dock {
                     }).map(|(mut p, x, y)| {
                         // Uniform light frosted glass wash (no vertical gradient).
                         gfx::white_wash(&mut p, (pt + slide as f32) * d - y as f32, phgt * d, 0x24, 0x24);
+                        if let Some(b) = self.backdrop.as_ref().filter(|_| use_live_backdrop) {
+                            b.punch_unreadable(&mut p, wx_px + x, wy_px + y);
+                        }
                         (gkey, p, x, y)
                     });
                 }
@@ -3165,10 +3215,21 @@ impl Dock {
                 }
             }
             DockEv::BackdropRecheck => {
-                if let Some(b) = self.backdrop.as_mut().filter(|_| self.cfg.live_glass) {
-                    if !self.hidden && b.update(b.region()) {
-                        self.backdrop_gen += 1;
-                        self.wake();
+                let changed = self
+                    .backdrop
+                    .as_mut()
+                    .filter(|_| self.cfg.live_glass && !self.hidden)
+                    .is_some_and(|b| b.update(b.region()));
+                self.sync_backdrop_poll_timer();
+                if changed {
+                    self.backdrop_gen += 1;
+                    self.wake();
+                }
+            }
+            DockEv::BackdropPoll => {
+                if !self.hidden && self.cfg.live_glass {
+                    if let Some(b) = self.backdrop.as_mut() {
+                        b.poll();
                     }
                 }
             }
@@ -3177,11 +3238,15 @@ impl Dock {
                 self.backdrop_tick();
             }
             DockEv::BackdropReady => {
-                if let Some(b) = self.backdrop.as_mut().filter(|_| self.cfg.live_glass) {
-                    if b.take() && !self.hidden {
-                        self.backdrop_gen += 1;
-                        self.wake();
-                    }
+                let changed = self
+                    .backdrop
+                    .as_mut()
+                    .filter(|_| self.cfg.live_glass)
+                    .is_some_and(|b| b.take() && !self.hidden);
+                self.sync_backdrop_poll_timer();
+                if changed {
+                    self.backdrop_gen += 1;
+                    self.wake();
                 }
             }
             DockEv::Flash(h) => self.wants_attention(HWND(h as *mut _)),

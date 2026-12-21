@@ -26,6 +26,7 @@
 #![recursion_limit = "256"]
 
 pub mod apps_model;
+pub mod backdrop_math;
 pub mod config;
 pub mod diag_trace;
 pub mod fly_power;
@@ -43,3 +44,4 @@ pub mod net_model;
 pub mod topbar_layout;
 pub mod visual_tokens;
 pub mod winrust_adapter;
+pub mod workarea;

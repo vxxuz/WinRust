@@ -554,17 +554,26 @@ pub fn minimize(h: HWND) {
     }
 }
 
-/// Un-minimizes a window. ShowWindowAsync, because a plain ShowWindow on another app's window waits until that app
-/// handles it, so an app that is busy or hung would freeze the dock or Alt+Tab with it. It is refused
-/// (ERROR_ACCESS_DENIED) for an elevated window, e.g. an Administrator PowerShell, because UIPI blocks a
-/// medium-integrity dock from it, but WM_SYSCOMMAND passes through, so that is the fallback.
+/// Un-minimizes a window without un-maximizing it. Checks `WINDOWPLACEMENT.flags` for
+/// `WPF_RESTORETOMAXIMIZED` and uses idempotent `SW_SHOWMAXIMIZED` when the window was maximized
+/// prior to minimizing, avoiding any race where `SW_RESTORE` drops a maximized window back to normal.
+/// Uses `ShowWindowAsync` so a busy app never stalls the UI thread, falling back to `WM_SYSCOMMAND`
+/// when UIPI blocks `ShowWindowAsync` on an elevated window.
 pub fn restore(h: HWND) {
     unsafe {
-        if !IsIconic(h).as_bool() {
+        if h.0.is_null() || !IsWindow(h).as_bool() || !IsIconic(h).as_bool() {
             return;
         }
-        if !ShowWindowAsync(h, SW_RESTORE).as_bool() {
-            let _ = PostMessageW(h, WM_SYSCOMMAND, windows::Win32::Foundation::WPARAM(SC_RESTORE as usize), LPARAM(0));
+        let mut wp = WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        let restore_max = GetWindowPlacement(h, &mut wp).is_ok()
+            && crate::genie_math::should_restore_maximized(wp.flags.0);
+        let cmd = if restore_max { SW_SHOWMAXIMIZED } else { SW_RESTORE };
+        if !ShowWindowAsync(h, cmd).as_bool() {
+            let sc = if restore_max { SC_MAXIMIZE } else { SC_RESTORE };
+            let _ = PostMessageW(h, WM_SYSCOMMAND, windows::Win32::Foundation::WPARAM(sc as usize), LPARAM(0));
         }
     }
 }

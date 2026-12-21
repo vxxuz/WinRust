@@ -26,17 +26,25 @@ use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIDevice, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE};
+use windows::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
+};
+use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::backdrop_math::{
+    compute_print_window_crop, normalize_captured_bgra, should_bypass_wgc_for_adapter, PxRect,
+};
+
 // Unified with `crate::visual_tokens` (`v3.1.0`)
 #[allow(dead_code)]
 pub const PRESERVE_ASYNC_FROST_WHEN_WGC_OFF: bool =
     crate::visual_tokens::DOCK_PRESERVE_ASYNC_FROST_WHEN_WGC_OFF;
-const LOW_VRAM_THRESHOLD_BYTES: usize = 64 * 1024 * 1024;
 
 /// Posted to the dock window: wParam 0 = a captured window drew a new frame, 1 = windows moved, opened or closed,
 /// 2 = the capture worker finished new strips (Backdrop::take).
@@ -78,10 +86,9 @@ fn is_low_vram_or_vbox_gpu() -> bool {
             let name = String::from_utf16_lossy(&desc.Description)
                 .trim_end_matches('\0')
                 .to_ascii_lowercase();
-            // Allow VBoxSVGA / virtual GPUs with >= 64 MiB VRAM (matching Win11 128 MB 3D-accel VMs);
-            // only block software Microsoft Basic Render or truly low-VRAM adapters.
-            let is_software_basic = name.contains("microsoft basic render");
-            return is_software_basic || desc.DedicatedVideoMemory < LOW_VRAM_THRESHOLD_BYTES;
+            // Route virtual/software adapters (VirtualBox VBoxSVGA, VMware, Basic Render) and
+            // low-VRAM devices to off-UI PrintWindow(PW_RENDERFULLCONTENT) live capture instead of WGC.
+            return should_bypass_wgc_for_adapter(&name, desc.DedicatedVideoMemory);
         }
         true
     })
@@ -120,10 +127,70 @@ type Strip = (RECT, Arc<Pixmap>); // screen rect and pixels of the part of a win
 
 struct Cap {
     live: Option<Teardown>,
-    latest: Arc<Sendable<Mutex<Latest>>>,
+    latest: Option<Arc<Sendable<Mutex<Latest>>>>,
+    wgc_tried: bool,
     rect: RECT, // the window on screen when its crop was read
     crop: Option<Strip>,
-    closer: Sender<Teardown>,
+    closer: Option<Sender<Teardown>>,
+}
+
+/// Reusable 32-bpp DIB surface on the capture worker thread for `PrintWindow(PW_RENDERFULLCONTENT)`.
+struct PwScratch {
+    dc: HDC,
+    bmp: HBITMAP,
+    old: HGDIOBJ,
+    bits: *mut u8,
+    w: u32,
+    h: u32,
+}
+
+impl PwScratch {
+    fn new(w: u32, h: u32) -> Option<Self> {
+        unsafe {
+            let sdc = GetDC(None);
+            let dc = CreateCompatibleDC(sdc);
+            ReleaseDC(None, sdc);
+            if dc.0.is_null() {
+                return None;
+            }
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w as i32,
+                    biHeight: -(h as i32),
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits = std::ptr::null_mut();
+            let Ok(bmp) = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+                let _ = DeleteDC(dc);
+                return None;
+            };
+            let old = SelectObject(dc, bmp);
+            Some(Self { dc, bmp, old, bits: bits as *mut u8, w, h })
+        }
+    }
+
+    fn ensure(slot: &mut Option<Self>, w: u32, h: u32) -> Option<&mut Self> {
+        if slot.as_ref().is_none_or(|s| s.w != w || s.h != h) {
+            *slot = Self::new(w, h);
+        }
+        slot.as_mut()
+    }
+}
+
+impl Drop for PwScratch {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.old);
+            let _ = DeleteObject(self.bmp);
+            let _ = DeleteDC(self.dc);
+        }
+    }
 }
 
 /// Close() waits on a lock inside GraphicsCapture.dll that a frame callback in flight can hold for good (hang.log,
@@ -149,8 +216,8 @@ fn spawn_closer(shared: Arc<Shared>) -> Sender<Teardown> {
 
 impl Drop for Cap {
     fn drop(&mut self) {
-        if let Some(t) = self.live.take() {
-            let _ = self.closer.send(t);
+        if let (Some(t), Some(closer)) = (self.live.take(), self.closer.as_ref()) {
+            let _ = closer.send(t);
         }
     }
 }
@@ -175,13 +242,19 @@ fn capture_device(expected_gen: u64) -> Option<Device> {
     Some((dev, ctx, rt))
 }
 
+struct BackdropOutput {
+    strips: Vec<Strip>,
+    unreadable: Vec<RECT>,
+    needs_pw_poll: bool,
+}
+
 /// Between a dock and its worker.
 #[derive(Default)]
 struct Shared {
     busy_since: AtomicU64, // ms (now_ms) when the running job began, 0 = idle
     worker: AtomicU32,     // thread ids, for hang.log
     closer: AtomicU32,
-    out: Mutex<Option<Vec<Strip>>>, // strips the dock has not taken yet, bottom to top
+    out: Mutex<Option<BackdropOutput>>, // finished captures the dock has not taken yet
 }
 
 fn now_ms() -> u64 {
@@ -190,25 +263,37 @@ fn now_ms() -> u64 {
 }
 
 enum Job {
-    Update(RECT),
+    Update { region: RECT, poll: bool },
     Clear,
 }
 
-/// The worker's side: the captures and the device they live on.
-struct Captures {
+struct WgcState {
     dev: ID3D11Device,
     ctx: ID3D11DeviceContext,
     rt: IDirect3DDevice,
-    caps: HashMap<isize, Cap>,
-    order: Vec<isize>, // top to bottom
-    notify: isize,
-    pending: Arc<AtomicBool>,
     staging: Option<(ID3D11Texture2D, u32, u32)>,
-    region: RECT,
     closer: Sender<Teardown>,
 }
 
-fn spawn_worker(notify: isize, pending: Arc<AtomicBool>, shared: Arc<Shared>) -> Option<Sender<Job>> {
+/// The worker's side: live WGC captures (when enabled) + PrintWindow(PW_RENDERFULLCONTENT) fallback.
+struct Captures {
+    wgc: Option<WgcState>,
+    pw_scratch: Option<PwScratch>,
+    caps: HashMap<isize, Cap>,
+    order: Vec<isize>, // top to bottom
+    unreadable: Vec<RECT>,
+    needs_pw_poll: bool,
+    notify: isize,
+    pending: Arc<AtomicBool>,
+    region: RECT,
+}
+
+fn spawn_worker(
+    notify: isize,
+    pending: Arc<AtomicBool>,
+    shared: Arc<Shared>,
+    wgc_enabled: bool,
+) -> Option<Sender<Job>> {
     let (tx, rx) = channel::<Job>();
     std::thread::Builder::new()
         .name("glass-capture".into())
@@ -217,19 +302,45 @@ fn spawn_worker(notify: isize, pending: Arc<AtomicBool>, shared: Arc<Shared>) ->
                 shared.worker.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
                 let _hang_guard = crate::hang::register_scoped("glass-capture");
                 let _com = crate::hang::ComGuard::init_mta();
-                let gen = CAP_DEV_GEN.load(Ordering::Acquire);
-                let Some((dev, ctx, rt)) = capture_device(gen) else { return };
-                let closer = spawn_closer(shared.clone());
+                let wgc = if wgc_enabled {
+                    let gen = CAP_DEV_GEN.load(Ordering::Acquire);
+                    capture_device(gen).map(|(dev, ctx, rt)| WgcState {
+                        dev,
+                        ctx,
+                        rt,
+                        staging: None,
+                        closer: spawn_closer(shared.clone()),
+                    })
+                } else {
+                    None
+                };
+                crate::winrust_adapter::log_diagnostic(&format!(
+                    "component=backdrop worker_started mode={}",
+                    if wgc.is_some() { "wgc+print_window" } else { "print_window" }
+                ));
                 let mut c = Captures {
-                    dev, ctx, rt, caps: HashMap::new(), order: Vec::new(), notify, pending, staging: None, region: RECT::default(), closer,
+                    wgc,
+                    pw_scratch: None,
+                    caps: HashMap::new(),
+                    order: Vec::new(),
+                    unreadable: Vec::new(),
+                    needs_pw_poll: false,
+                    notify,
+                    pending,
+                    region: RECT::default(),
                 };
                 while let Ok(mut job) = rx.recv() {
                     while let Ok(j) = rx.try_recv() {
-                        job = j; // only the latest region matters
+                        job = match (job, j) {
+                            (Job::Update { poll: p1, .. }, Job::Update { region, poll: p2 }) => {
+                                Job::Update { region, poll: p1 || p2 }
+                            }
+                            (_, next) => next,
+                        };
                     }
                     shared.busy_since.store(now_ms(), Ordering::Relaxed);
                     let changed = match job {
-                        Job::Update(r) => c.update(r),
+                        Job::Update { region, poll } => c.update(region, poll),
                         Job::Clear => {
                             c.clear();
                             true
@@ -238,7 +349,11 @@ fn spawn_worker(notify: isize, pending: Arc<AtomicBool>, shared: Arc<Shared>) ->
                     shared.busy_since.store(0, Ordering::Relaxed);
                     if changed {
                         if let Ok(mut o) = shared.out.lock() {
-                            *o = Some(c.strips());
+                            *o = Some(BackdropOutput {
+                                strips: c.strips(),
+                                unreadable: c.unreadable.clone(),
+                                needs_pw_poll: c.needs_pw_poll,
+                            });
                         }
                         unsafe {
                             let _ = PostMessageW(HWND(notify as *mut _), WM_BACKDROP, WPARAM(2), LPARAM(0));
@@ -333,10 +448,16 @@ impl Captures {
     fn clear(&mut self) {
         self.caps.clear();
         self.order.clear();
+        self.unreadable.clear();
+        self.needs_pw_poll = false;
         self.region = RECT::default();
     }
 
-    fn start(&self, h: isize) -> Option<Cap> {
+    fn start_wgc(&self, h: isize) -> Option<Cap> {
+        let wgc = self.wgc.as_ref()?;
+        if NO_BORDERLESS.load(Ordering::Relaxed) {
+            return None;
+        }
         unsafe {
             let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().ok()?;
             let item: GraphicsCaptureItem = interop.CreateForWindow(HWND(h as *mut _)).ok()?;
@@ -345,9 +466,14 @@ impl Captures {
                 return None;
             }
             let fmt = DirectXPixelFormat::B8G8R8A8UIntNormalized;
-            let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&self.rt, fmt, 2, size).ok()?;
+            let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&wgc.rt, fmt, 2, size).ok()?;
             let latest = Arc::new(Sendable(Mutex::new(Latest::default())));
-            let (l2, dev, ctx, rt) = (latest.clone(), Sendable(self.dev.clone()), Sendable(self.ctx.clone()), Sendable(self.rt.clone()));
+            let (l2, dev, ctx, rt) = (
+                latest.clone(),
+                Sendable(wgc.dev.clone()),
+                Sendable(wgc.ctx.clone()),
+                Sendable(wgc.rt.clone()),
+            );
             let (pending, notify) = (self.pending.clone(), self.notify);
             let handler = TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(move |pool, _| {
                 let Some(pool) = pool.as_ref() else { return Ok(()) };
@@ -391,11 +517,6 @@ impl Captures {
                 }
                 Ok(())
             });
-            // Windows 10 has no borderless capture (IsBorderRequired is Windows 11 / 20348+): every captured window
-            // would get a yellow frame. Skip live capture there; the dock keeps its wallpaper glass.
-            if NO_BORDERLESS.load(Ordering::Relaxed) {
-                return None;
-            }
             let session = pool.CreateCaptureSession(&item).ok()?;
             if session.SetIsBorderRequired(false).is_err() {
                 NO_BORDERLESS.store(true, Ordering::Relaxed);
@@ -404,102 +525,219 @@ impl Captures {
             let _ = session.SetIsCursorCaptureEnabled(false);
             let token = pool.FrameArrived(&handler).ok()?.Value;
             // from here on a Cap exists, so every way out stops the capture on the closer thread
-            let cap = Cap { live: Some(Sendable((session, pool, token))), latest, rect: RECT::default(), crop: None, closer: self.closer.clone() };
+            let cap = Cap {
+                live: Some(Sendable((session, pool, token))),
+                latest: Some(latest),
+                wgc_tried: true,
+                rect: RECT::default(),
+                crop: None,
+                closer: Some(wgc.closer.clone()),
+            };
             cap.live.as_ref()?.0 .0.StartCapture().ok()?;
             Some(cap)
         }
     }
 
     /// Copy `r` (texture pixels) of `tex` to the CPU.
-    fn read(&mut self, tex: &ID3D11Texture2D, r: RECT) -> Option<Pixmap> {
+    fn read_wgc(&mut self, tex: &ID3D11Texture2D, r: RECT, is_layered: bool) -> Option<Pixmap> {
+        let wgc = self.wgc.as_mut()?;
         let (w, h) = ((r.right - r.left) as u32, (r.bottom - r.top) as u32);
         let mut pm = Pixmap::new(w, h)?;
         unsafe {
-            if self.staging.as_ref().map(|s| (s.1, s.2)) != Some((w, h)) {
+            if wgc.staging.as_ref().map(|s| (s.1, s.2)) != Some((w, h)) {
                 let d = D3D11_TEXTURE2D_DESC {
                     Width: w, Height: h, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM,
                     SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_STAGING,
                     CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, ..Default::default()
                 };
                 let mut t = None;
-                self.dev.CreateTexture2D(&d, None, Some(&mut t)).ok()?;
-                self.staging = Some((t?, w, h));
+                wgc.dev.CreateTexture2D(&d, None, Some(&mut t)).ok()?;
+                wgc.staging = Some((t?, w, h));
             }
-            let st = &self.staging.as_ref()?.0;
+            let st = &wgc.staging.as_ref()?.0;
             let bx = D3D11_BOX { left: r.left as u32, top: r.top as u32, front: 0, right: r.right as u32, bottom: r.bottom as u32, back: 1 };
-            self.ctx.CopySubresourceRegion(st, 0, 0, 0, 0, tex, 0, Some(&bx));
+            wgc.ctx.CopySubresourceRegion(st, 0, 0, 0, 0, tex, 0, Some(&bx));
             let mut m = D3D11_MAPPED_SUBRESOURCE::default();
-            self.ctx.Map(st, 0, D3D11_MAP_READ, 0, Some(&mut m)).ok()?;
+            wgc.ctx.Map(st, 0, D3D11_MAP_READ, 0, Some(&mut m)).ok()?;
             let src = std::slice::from_raw_parts(m.pData as *const u8, m.RowPitch as usize * h as usize);
             let row = w as usize * 4;
             let dst = pm.data_mut();
-            let (mut any_alpha, mut any_colour) = (false, false);
             for y in 0..h as usize {
                 let s = &src[y * m.RowPitch as usize..][..row];
                 dst[y * row..][..row].copy_from_slice(s);
-                any_alpha |= s.chunks_exact(4).any(|p| p[3] != 0);
-                any_colour |= s.iter().any(|&b| b != 0);
             }
-            self.ctx.Unmap(st, 0);
-            if !any_alpha && any_colour {
-                // some windows hand over no alpha at all: they are opaque. All zero is a fully clear
-                // window (an invisible overlay), not a black one: it stays see-through.
-                dst.chunks_exact_mut(4).for_each(|p| p[3] = 255);
-            }
+            wgc.ctx.Unmap(st, 0);
+            normalize_captured_bgra(dst, is_layered);
         }
         Some(pm)
     }
 
+    /// Captures `hwnd`'s slice under `region` via `PrintWindow(PW_RENDERFULLCONTENT)`.
+    /// Works on VirtualBox VBoxSVGA, low-VRAM adapters, and Windows 10 with zero yellow borders.
+    fn capture_print_window(&mut self, hwnd: HWND, ext_rect: RECT, region: RECT) -> Option<Strip> {
+        unsafe {
+            if IsHungAppWindow(hwnd).as_bool() {
+                return None;
+            }
+            let mut wr = RECT::default();
+            if GetWindowRect(hwnd, &mut wr).is_err() {
+                return None;
+            }
+            let crop = compute_print_window_crop(
+                PxRect::new(wr.left, wr.top, wr.right, wr.bottom),
+                PxRect::new(ext_rect.left, ext_rect.top, ext_rect.right, ext_rect.bottom),
+                PxRect::new(region.left, region.top, region.right, region.bottom),
+            )?;
+            let ww = (wr.right - wr.left) as u32;
+            let wh = (wr.bottom - wr.top) as u32;
+            let scratch = PwScratch::ensure(&mut self.pw_scratch, ww, wh)?;
+            let buf = std::slice::from_raw_parts_mut(scratch.bits, (ww as usize) * (wh as usize) * 4);
+            buf.fill(0);
+            let ok = PrintWindow(hwnd, scratch.dc, PRINT_WINDOW_FLAGS(2)).as_bool()
+                || PrintWindow(hwnd, scratch.dc, PRINT_WINDOW_FLAGS(0)).as_bool();
+            if !ok {
+                return None;
+            }
+            let cw = (crop.src.right - crop.src.left) as u32;
+            let ch = (crop.src.bottom - crop.src.top) as u32;
+            let mut pm = Pixmap::new(cw, ch)?;
+            let dst = pm.data_mut();
+            let stride = ww as usize * 4;
+            let row_bytes = cw as usize * 4;
+            let sx = crop.src.left as usize * 4;
+            for y in 0..ch as usize {
+                let sy = (crop.src.top as usize + y) * stride + sx;
+                dst[y * row_bytes..][..row_bytes].copy_from_slice(&buf[sy..sy + row_bytes]);
+            }
+            let is_layered = (GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_LAYERED.0) != 0;
+            normalize_captured_bgra(dst, is_layered);
+            let screen = RECT {
+                left: crop.screen.left,
+                top: crop.screen.top,
+                right: crop.screen.right,
+                bottom: crop.screen.bottom,
+            };
+            Some((screen, Arc::new(pm)))
+        }
+    }
+
     /// Bring the captures in line with the windows behind `region` (screen pixels) and re-read the strips
-    /// that changed. True when what the dock shows would look different.
-    fn update(&mut self, region: RECT) -> bool {
+    /// that changed. True when what the dock shows (or polling state) changed.
+    fn update(&mut self, region: RECT, force_pw_refresh: bool) -> bool {
         let list = windows_under(&region);
         let region_moved = region != self.region;
         self.region = region;
         let before = self.caps.len();
         self.caps.retain(|h, _| list.iter().any(|(w, _)| w == h));
         let mut changed = self.caps.len() != before;
-        for (h, _) in &list {
-            if !self.caps.contains_key(h) {
-                if let Some(c) = self.start(*h) {
-                    self.caps.insert(*h, c);
-                }
-            }
-        }
         let order: Vec<isize> = list.iter().map(|(h, _)| *h).collect();
         changed |= order != self.order;
         self.order = order;
+
+        let mut next_unreadable = Vec::new();
+        let mut next_needs_pw_poll = false;
+
         for (h, rect) in &list {
-            let Some(cap) = self.caps.get(h) else { continue };
-            let latest = cap.latest.clone();
-            let Ok(mut l) = latest.get().lock() else { continue };
-            let Some(tex) = l.tex.clone() else { continue };
-            if !(l.fresh || region_moved || cap.rect != *rect || cap.crop.is_none()) {
+            if !self.caps.contains_key(h) {
+                let cap = self.start_wgc(*h).unwrap_or_else(|| Cap {
+                    live: None,
+                    latest: None,
+                    wgc_tried: true,
+                    rect: RECT::default(),
+                    crop: None,
+                    closer: None,
+                });
+                self.caps.insert(*h, cap);
+            } else if self.wgc.is_some()
+                && !NO_BORDERLESS.load(Ordering::Relaxed)
+                && self.caps.get(h).is_some_and(|c| !c.wgc_tried)
+            {
+                if let Some(c) = self.start_wgc(*h) {
+                    self.caps.insert(*h, c);
+                } else if let Some(c) = self.caps.get_mut(h) {
+                    c.wgc_tried = true;
+                }
+            }
+
+            let cr = *rect;
+            let hwnd = HWND(*h as *mut _);
+            let is_layered = unsafe { (GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_LAYERED.0) != 0 };
+
+            // 1. Prefer live WGC texture when available.
+            let wgc_sample = self.caps.get(h).and_then(|cap| {
+                let latest = cap.latest.as_ref()?.clone();
+                let mut l = latest.get().lock().ok()?;
+                let tex = l.tex.clone()?;
+                let need_read = l.fresh || region_moved || cap.rect != cr || cap.crop.is_none();
+                l.fresh = false;
+                let (tw, th) = (l.w as i32, l.h as i32);
+                Some((tex, tw, th, need_read))
+            });
+
+            if let Some((tex, tw, th, need_read)) = wgc_sample {
+                if need_read {
+                    let crop = intersect(&cr, &region).and_then(|vis| {
+                        let t = RECT {
+                            left: (vis.left - cr.left).clamp(0, tw),
+                            top: (vis.top - cr.top).clamp(0, th),
+                            right: (vis.right - cr.left).clamp(0, tw),
+                            bottom: (vis.bottom - cr.top).clamp(0, th),
+                        };
+                        (t.right > t.left && t.bottom > t.top).then_some(())?;
+                        let pm = self.read_wgc(&tex, t, is_layered)?;
+                        Some((
+                            RECT {
+                                left: cr.left + t.left,
+                                top: cr.top + t.top,
+                                right: cr.left + t.right,
+                                bottom: cr.top + t.bottom,
+                            },
+                            Arc::new(pm),
+                        ))
+                    });
+                    if let Some(cap) = self.caps.get_mut(h) {
+                        let same = match (&cap.crop, &crop) {
+                            (Some((ra, a)), Some((rb, b))) => ra == rb && a.data() == b.data(),
+                            (None, None) => true,
+                            _ => false,
+                        };
+                        changed |= !same;
+                        cap.rect = cr;
+                        cap.crop = crop;
+                    }
+                }
                 continue;
             }
-            l.fresh = false;
-            let (tw, th) = (l.w as i32, l.h as i32);
-            drop(l);
-            let cr = *rect;
-            // the frame covers the window's visible frame bounds
-            let crop = intersect(&cr, &region).and_then(|vis| {
-                let t = RECT {
-                    left: (vis.left - cr.left).clamp(0, tw), top: (vis.top - cr.top).clamp(0, th),
-                    right: (vis.right - cr.left).clamp(0, tw), bottom: (vis.bottom - cr.top).clamp(0, th),
-                };
-                (t.right > t.left && t.bottom > t.top).then_some(())?;
-                let pm = self.read(&tex, t)?;
-                Some((RECT { left: cr.left + t.left, top: cr.top + t.top, right: cr.left + t.right, bottom: cr.top + t.bottom }, Arc::new(pm)))
+
+            // 2. Fallback to PrintWindow(PW_RENDERFULLCONTENT) (VBoxSVGA, Win10, low-VRAM, or pre-first WGC frame).
+            next_needs_pw_poll = true;
+            let need_pw = self.caps.get(h).is_some_and(|cap| {
+                force_pw_refresh || region_moved || cap.rect != cr || cap.crop.is_none()
             });
-            let Some(cap) = self.caps.get_mut(h) else { continue };
-            let same = match (&cap.crop, &crop) {
-                (Some((ra, a)), Some((rb, b))) => ra == rb && a.data() == b.data(),
-                (None, None) => true,
-                _ => false,
-            };
-            changed |= !same;
-            cap.rect = cr;
-            cap.crop = crop;
+            if need_pw {
+                let crop = self.capture_print_window(hwnd, cr, region);
+                if let Some(cap) = self.caps.get_mut(h) {
+                    let same = match (&cap.crop, &crop) {
+                        (Some((ra, a)), Some((rb, b))) => ra == rb && a.data() == b.data(),
+                        (None, None) => true,
+                        _ => false,
+                    };
+                    changed |= !same;
+                    cap.rect = cr;
+                    cap.crop = crop;
+                }
+            }
+            if self.caps.get(h).is_some_and(|c| c.crop.is_none()) {
+                if let Some(vis) = intersect(&cr, &region) {
+                    next_unreadable.push(vis);
+                }
+            }
+        }
+
+        if next_unreadable != self.unreadable || next_needs_pw_poll != self.needs_pw_poll {
+            self.unreadable = next_unreadable;
+            self.needs_pw_poll = next_needs_pw_poll;
+            changed = true;
         }
         changed
     }
@@ -516,9 +754,12 @@ pub struct Backdrop {
     notify: isize,
     pending: Arc<AtomicBool>,
     shared: Arc<Shared>,
+    wgc_enabled: bool,
     jobs: Option<Sender<Job>>, // None: live glass is off (no worker would start, or too many got stuck)
     restarts: u32,
     strips: Vec<Strip>,
+    unreadable: Vec<RECT>,
+    needs_pw_poll: bool,
     region: RECT,
     hooks: Vec<HWINEVENTHOOK>,
 }
@@ -538,25 +779,23 @@ impl Drop for Backdrop {
 
 impl Backdrop {
     pub fn new(notify: HWND, primary: bool) -> Option<Backdrop> {
-        // Windows 10 graceful fallback (DSG-M11 / AC-OS-01): bypass WGC completely so no yellow border appears.
-        if crate::winrust_adapter::is_win10_fallback() {
+        // Select WGC on real Windows 11 hardware GPUs; fall back cleanly to off-UI
+        // PrintWindow(PW_RENDERFULLCONTENT) on Windows 10, VirtualBox VBoxSVGA, and low-VRAM adapters
+        // so live app windows behind the dock still update automatically with 0 yellow borders.
+        let wgc_enabled = if crate::winrust_adapter::is_win10_fallback() {
             NO_BORDERLESS.store(true, Ordering::Relaxed);
-            return None;
-        }
-        // VBoxSVGA / low-VRAM (<= 256 MiB) guard (`CEO-DIR-2026-12-17-TRANSPARENT`): skip WGC live capture
-        // while keeping async wallpaper liquid-glass frost active (`PRESERVE_ASYNC_FROST_WHEN_WGC_OFF == true`).
-        if is_low_vram_or_vbox_gpu() {
+            false
+        } else if is_low_vram_or_vbox_gpu() {
             LOW_VRAM_OR_VBOX.store(true, Ordering::Relaxed);
-            return None;
-        }
+            false
+        } else {
+            GraphicsCaptureSession::IsSupported().unwrap_or(false)
+        };
         unsafe {
-            if !GraphicsCaptureSession::IsSupported().ok()? {
-                return None;
-            }
             let notify = notify.0 as isize;
             let pending = Arc::new(AtomicBool::new(false));
             let shared = Arc::new(Shared::default());
-            let jobs = Some(spawn_worker(notify, pending.clone(), shared.clone())?);
+            let jobs = Some(spawn_worker(notify, pending.clone(), shared.clone(), wgc_enabled)?);
             let mut hooks = Vec::with_capacity(4);
             if primary {
                 NOTIFY.set(notify);
@@ -567,8 +806,29 @@ impl Backdrop {
                     }
                 }
             }
-            Some(Backdrop { notify, pending, shared, jobs, restarts: 0, strips: Vec::new(), region: RECT::default(), hooks })
+            Some(Backdrop {
+                notify,
+                pending,
+                shared,
+                wgc_enabled,
+                jobs,
+                restarts: 0,
+                strips: Vec::new(),
+                unreadable: Vec::new(),
+                needs_pw_poll: false,
+                region: RECT::default(),
+                hooks,
+            })
         }
+    }
+
+    pub fn engine_name(&self) -> &'static str {
+        if self.wgc_enabled { "wgc+print_window" } else { "print_window" }
+    }
+
+    /// True when at least one window behind the dock is being captured via `PrintWindow` (needs periodic poll).
+    pub fn needs_poll(&self) -> bool {
+        self.needs_pw_poll
     }
 
     /// The dock handled a WM_BACKDROP: let the next one through.
@@ -583,6 +843,8 @@ impl Backdrop {
     /// Stop every capture (dock hidden, or no glass wanted).
     pub fn clear(&mut self) {
         self.strips.clear();
+        self.unreadable.clear();
+        self.needs_pw_poll = false;
         self.region = RECT::default(); // start again on the next render
         self.send(Job::Clear);
     }
@@ -591,8 +853,15 @@ impl Backdrop {
     /// what the dock shows changed since the last call: strips arrived, or a stuck worker was dropped.
     pub fn update(&mut self, region: RECT) -> bool {
         self.region = region;
-        self.send(Job::Update(region));
+        self.send(Job::Update { region, poll: false });
         self.take()
+    }
+
+    /// Requests a non-blocking `PrintWindow` content refresh for windows currently overlapping the dock.
+    pub fn poll(&mut self) {
+        if self.region.right > self.region.left && self.region.bottom > self.region.top {
+            self.send(Job::Update { region: self.region, poll: true });
+        }
     }
 
     /// Take the strips the worker finished. True when there were any, or the glass fell back to the wallpaper.
@@ -600,7 +869,9 @@ impl Backdrop {
         let mut changed = self.check_stuck();
         if let Ok(mut o) = self.shared.out.try_lock() {
             if let Some(v) = o.take() {
-                self.strips = v;
+                self.strips = v.strips;
+                self.unreadable = v.unreadable;
+                self.needs_pw_poll = v.needs_pw_poll;
                 changed = true;
             }
         }
@@ -631,10 +902,12 @@ impl Backdrop {
         crate::hang::report_threads("live glass capture stuck for 3 s, worker replaced", &threads);
         self.replace_worker("stuck");
         if let Some(tx) = &self.jobs {
-            let _ = tx.send(Job::Update(self.region));
+            let _ = tx.send(Job::Update { region: self.region, poll: false });
         }
-        let had = !self.strips.is_empty();
+        let had = !self.strips.is_empty() || !self.unreadable.is_empty();
         self.strips.clear();
+        self.unreadable.clear();
+        self.needs_pw_poll = false;
         had
     }
 
@@ -644,11 +917,13 @@ impl Backdrop {
         if self.restarts > MAX_RESTARTS {
             return; // wallpaper glass for the rest of the run
         }
+        // If WGC hung once, drop back to pure PrintWindow on the replacement worker.
+        self.wgc_enabled = false;
         // Lock-free generation bump: UI thread never touches `CAP_DEV.lock()`.
         CAP_DEV_GEN.fetch_add(1, Ordering::AcqRel);
         self.shared = Arc::new(Shared::default());
         self.pending = Arc::new(AtomicBool::new(false));
-        self.jobs = spawn_worker(self.notify, self.pending.clone(), self.shared.clone());
+        self.jobs = spawn_worker(self.notify, self.pending.clone(), self.shared.clone(), self.wgc_enabled);
     }
 
     pub fn region(&self) -> RECT {
@@ -659,6 +934,41 @@ impl Backdrop {
     pub fn draw(&self, region: RECT, out: &mut Pixmap) {
         for (r, pm) in &self.strips {
             out.draw_pixmap(r.left - region.left, r.top - region.top, pm.as_ref().as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        }
+    }
+
+    /// Converts any area overlapped by an unreadable (e.g. elevated Admin) window from opaque wallpaper
+    /// into bright translucent frosted glass so the live window behind the dock still shines through.
+    pub fn punch_unreadable(&self, layer: &mut Pixmap, layer_screen_x: i32, layer_screen_y: i32) {
+        if self.unreadable.is_empty() {
+            return;
+        }
+        let (lw, lh) = (layer.width() as i32, layer.height() as i32);
+        let data = layer.data_mut();
+        for ur in &self.unreadable {
+            let x0 = (ur.left - layer_screen_x).clamp(0, lw);
+            let y0 = (ur.top - layer_screen_y).clamp(0, lh);
+            let x1 = (ur.right - layer_screen_x).clamp(0, lw);
+            let y1 = (ur.bottom - layer_screen_y).clamp(0, lh);
+            if x1 <= x0 || y1 <= y0 {
+                continue;
+            }
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let i = ((y * lw + x) * 4) as usize;
+                    let cov = data[i + 3] as u32;
+                    if cov == 0 {
+                        continue;
+                    }
+                    // Bright translucent frosted glass (rgba 245, 245, 248, 0x4C) preserving anti-aliased corner coverage.
+                    let a = (0x4C * cov + 127) / 255;
+                    let rgb = (0xF5 * a + 127) / 255;
+                    data[i] = rgb as u8;
+                    data[i + 1] = rgb as u8;
+                    data[i + 2] = rgb as u8;
+                    data[i + 3] = a as u8;
+                }
+            }
         }
     }
 }

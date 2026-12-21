@@ -18,7 +18,9 @@ pub const ESCAPE_STEPS: u8 = APPS_ESCAPE_STEPS;
 const _: () = assert!(APPS_ESCAPE_STEPS == 3);
 
 /// Vertical gap in DIP between bottom-anchored panels (`Apps` / `Win + X`) and the Dock's top edge.
-pub const DOCK_ABOVE_GAP_DIP: f32 = 8.0;
+/// Vertical gap in DIPs between the bottom edge of the Dock-aligned Apps / Win+X menu and the Dock plate
+/// (clears the 13 DIP flyout drop-shadow margin and gives room for Dock hover magnification).
+pub const DOCK_ABOVE_GAP_DIP: f32 = 16.0;
 /// Minimum width in DIP for the Dock-aligned `Apps` panel when the Dock has very few icons.
 pub const APPS_DOCK_MIN_WIDTH_DIP: f32 = 420.0;
 
@@ -560,7 +562,7 @@ pub fn default_window_metrics() -> WindowMetrics {
 }
 
 /// Computes `WindowMetrics` aligned 1:1 horizontally with the resting Dock width (`dock_w_dip`),
-/// floating `DOCK_ABOVE_GAP_DIP` (`8.0 DIP`) above the Dock and clamped within `avail_above_dock_dip`.
+/// floating `DOCK_ABOVE_GAP_DIP` (`16.0 DIP`) above the Dock and clamped within `avail_above_dock_dip`.
 pub fn compute_dock_aligned_metrics(
     dock_w_dip: f32,
     work_w_dip: f32,

@@ -63,19 +63,20 @@ pub fn minimize_all(wins: &[HWND]) {
 
 /// Non-blocking cross-process window activation sequence (`ADR-002` / `ADR-003`):
 /// avoids `AttachThreadInput` and synchronous `ShowWindow` so hung target apps never stall `genie-restore`.
-fn activate_restored_non_blocking(h: HWND) {
+/// When `already_restored` is `true`, never issues a second async `ShowWindowAsync(..., SW_RESTORE)`
+/// (which would race against the first and un-maximize a previously maximized window).
+fn activate_restored_non_blocking(h: HWND, already_restored: bool) {
     use windows::Win32::UI::WindowsAndMessaging::{
-        AllowSetForegroundWindow, BringWindowToTop, FlashWindowEx, IsIconic, IsWindow,
-        SetForegroundWindow, SetWindowPos, ShowWindowAsync, FLASHWINFO, FLASHW_CAPTION,
+        AllowSetForegroundWindow, BringWindowToTop, FlashWindowEx, IsWindow,
+        SetForegroundWindow, SetWindowPos, FLASHWINFO, FLASHW_CAPTION,
         FLASHW_TRAY, HWND_TOP, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SW_RESTORE,
     };
     unsafe {
         if h.0.is_null() || !IsWindow(h).as_bool() {
             return;
         }
-        if IsIconic(h).as_bool() {
-            let _ = ShowWindowAsync(h, SW_RESTORE);
+        if !already_restored {
+            shell::restore(h);
         }
         let pid = shell::window_pid(h);
         if pid != 0 {
@@ -109,15 +110,18 @@ fn activate_restored_non_blocking(h: HWND) {
 /// stack the way the genie drew them (Windows may refuse to activate a restored window, leaving it behind).
 pub fn restore_all(front: HWND, minimized: &[HWND]) {
     use windows::Win32::UI::WindowsAndMessaging::{
-        IsWindow, SetWindowPos, ShowWindowAsync, HWND_TOP, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
-        SWP_NOMOVE, SWP_NOSIZE, SW_RESTORE,
+        IsWindow, SetWindowPos, HWND_TOP, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE,
     };
-    for &w in minimized.iter().rev() {
+    let raw: Vec<isize> = minimized.iter().map(|h| h.0 as isize).collect();
+    let (ordered, front_restored) = crate::genie_math::dedup_restore_order(&raw, front.0 as isize);
+    for hv in ordered {
+        let w = hwnd_of(hv);
         unsafe {
             if w.0.is_null() || !IsWindow(w).as_bool() {
                 continue;
             }
-            let _ = ShowWindowAsync(w, SW_RESTORE);
+            shell::restore(w);
             let _ = SetWindowPos(
                 w,
                 HWND_TOP,
@@ -129,7 +133,7 @@ pub fn restore_all(front: HWND, minimized: &[HWND]) {
             );
         }
     }
-    activate_restored_non_blocking(front);
+    activate_restored_non_blocking(front, front_restored);
 }
 
 /// What happens when the overlay is up (`Then` on start) or the motion is over (on done).

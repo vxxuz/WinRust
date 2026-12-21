@@ -33,6 +33,8 @@ const TIMER_FADE: usize = 2;
 
 thread_local! {
     static FADING: RefCell<Vec<(isize, std::time::Instant)>> = const { RefCell::new(Vec::new()) };
+    /// Dock-aligned flyouts kept strictly beneath their dock HWND in Z-order: `(fly_hwnd, dock_hwnd)`.
+    static BELOW_HWND: RefCell<Vec<(isize, isize)>> = const { RefCell::new(Vec::new()) };
 }
 /// how long a full-screen panel takes to zoom and fade in
 const STAGE_IN_MS: f32 = 240.0;
@@ -774,10 +776,34 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             return LRESULT(0);
         }
         WM_TIMER => push(Ev::Fly(h.0 as isize, FlyEv::Tick)),
+        WM_WINDOWPOSCHANGING => {
+            let below = BELOW_HWND.with(|b| {
+                b.try_borrow()
+                    .ok()
+                    .and_then(|v| v.iter().find(|(k, _)| *k == h.0 as isize).map(|(_, d)| *d))
+            });
+            if let Some(dock_h) = below {
+                let target = HWND(dock_h as *mut _);
+                if IsWindow(target).as_bool() && IsWindowVisible(target).as_bool() {
+                    let wp = &mut *(lp.0 as *mut WINDOWPOS);
+                    if (wp.flags & SWP_NOZORDER).0 == 0
+                        && wp.hwndInsertAfter != HWND_BOTTOM
+                        && wp.hwndInsertAfter != HWND_NOTOPMOST
+                    {
+                        wp.hwndInsertAfter = target;
+                    }
+                }
+            }
+        }
         WM_DESTROY => {
             let key = h.0 as isize;
             FADING.with(|f| {
                 if let Ok(mut v) = f.try_borrow_mut() {
+                    v.retain(|(k, _)| *k != key);
+                }
+            });
+            BELOW_HWND.with(|b| {
+                if let Ok(mut v) = b.try_borrow_mut() {
                     v.retain(|(k, _)| *k != key);
                 }
             });
@@ -896,10 +922,35 @@ pub struct Flyout {
 impl Flyout {
     /// Open under `anchor` (or centered on screen when `kind.centred()`); `top_px` is the bar's bottom.
     pub fn open(kind: crate::menubar::Extra, content: Box<dyn Content>, anchor: AnchorAlign, top_px: i32, dpi: f64) -> Flyout {
+        Self::open_with_z(kind, content, anchor, top_px, dpi, None)
+    }
+
+    /// Open a flyout and, when `below_hwnd` is `Some`, keep it strictly beneath `below_hwnd` in the
+    /// topmost Z-order band (e.g. dock-aligned `Apps` / `Win+X` beneath the Dock so hover magnification
+    /// and tooltips always animate cleanly in front while the flyout retains keyboard focus).
+    pub fn open_with_z(
+        kind: crate::menubar::Extra,
+        content: Box<dyn Content>,
+        anchor: AnchorAlign,
+        top_px: i32,
+        dpi: f64,
+        below_hwnd: Option<HWND>,
+    ) -> Flyout {
         let dpi = content.centered_work_area().map_or(dpi, |(_, scale)| scale);
         let window = kind.is_window();
         crate::hang::breadcrumb(7);
         let hwnd = create_window(window);
+        let dock_below = below_hwnd.filter(|h| !h.0.is_null() && content.dock_aligned_rect().is_some());
+        if let Some(target) = dock_below {
+            if !hwnd.0.is_null() {
+                BELOW_HWND.with(|b| {
+                    if let Ok(mut v) = b.try_borrow_mut() {
+                        v.retain(|(k, _)| *k != hwnd.0 as isize);
+                        v.push((hwnd.0 as isize, target.0 as isize));
+                    }
+                });
+            }
+        }
         let screen_w_px = unsafe { GetSystemMetrics(SM_CXSCREEN) };
         let anchor = if kind.centred() { AnchorAlign::ScreenCentered } else { anchor };
         let mut f = Flyout {
@@ -922,6 +973,9 @@ impl Flyout {
                 let _ = ShowWindow(hwnd, SW_SHOW);
                 crate::hang::breadcrumb(14);
                 winrust_common::fg::force(hwnd.0);
+                if let Some(target) = dock_below {
+                    let _ = SetWindowPos(hwnd, target, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
                 crate::hang::breadcrumb(15);
                 let _ = SetFocus(hwnd);
                 let p = f.content.period_ms();

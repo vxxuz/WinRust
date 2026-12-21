@@ -7,6 +7,8 @@
 #![recursion_limit = "256"]
 
 mod backdrop;
+#[allow(dead_code)]
+mod backdrop_math;
 mod badges;
 #[allow(dead_code)]
 mod config;
@@ -97,6 +99,7 @@ mod winkey;
 #[allow(dead_code)]
 mod winrust_adapter;
 mod wireless;
+mod workarea;
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -495,6 +498,7 @@ impl App {
                 if !winrust_adapter::is_explorer_lent() {
                     taskbar::keep_hidden(); // Explorer re-shows it as the fullscreen app leaves
                 }
+                self.sync_work_areas(true);
                 self.dock.refresh_now();
                 self.push_running_snapshot();
             }
@@ -611,7 +615,8 @@ impl App {
             _ if kind.centred() => flyout::AnchorAlign::ScreenCentered,
             _ => flyout::AnchorAlign::Right(right_px),
         };
-        self.fly = Some(flyout::Flyout::open(kind, content, anchor, top, b.dpi()));
+        let below_dock = content.dock_aligned_rect().is_some().then_some(self.dock.hwnd);
+        self.fly = Some(flyout::Flyout::open_with_z(kind, content, anchor, top, b.dpi(), below_dock));
     }
 
     /// The Settings panel, centred near the top of the screen. It stays up until closed with Esc or a click
@@ -684,7 +689,8 @@ impl App {
         }
         let dpi = self.dock.dpi;
         let content = self.all_apps();
-        self.fly = Some(flyout::Flyout::open(menubar::Extra::Launchpad, content, flyout::AnchorAlign::ScreenCentered, (80.0 * dpi) as i32, dpi));
+        let below_dock = content.dock_aligned_rect().is_some().then_some(self.dock.hwnd);
+        self.fly = Some(flyout::Flyout::open_with_z(menubar::Extra::Launchpad, content, flyout::AnchorAlign::ScreenCentered, (80.0 * dpi) as i32, dpi, below_dock));
     }
 
     /// `Win + X` Quick Link menu aligned 1:1 above the Dock (`win-x-quicklink-mockup.svg`).
@@ -703,7 +709,8 @@ impl App {
         }
         let dpi = self.dock.dpi;
         let content = self.winx_content();
-        self.fly = Some(flyout::Flyout::open(menubar::Extra::WinX, content, flyout::AnchorAlign::ScreenCentered, (80.0 * dpi) as i32, dpi));
+        let below_dock = content.dock_aligned_rect().is_some().then_some(self.dock.hwnd);
+        self.fly = Some(flyout::Flyout::open_with_z(menubar::Extra::WinX, content, flyout::AnchorAlign::ScreenCentered, (80.0 * dpi) as i32, dpi, below_dock));
     }
 
     fn dock_top_safe_px(&self, monitor_top_px: i32, dpi: f64) -> i32 {
@@ -873,15 +880,51 @@ impl App {
         }
     }
 
+    /// Applies per-monitor `SPI_SETWORKAREA` directly so maximized windows never overlap the
+    /// Top Bar / Dynamic Island or the bottom Dock, even when `explorer.exe` is replaced (`rs-shell`)
+    /// or ignores AppBars while hidden.
+    fn sync_work_areas(&self, force: bool) {
+        let explorer_running = taskbar::explorer_pid().is_some();
+        if !self.fullscreen {
+            let top_px = self
+                .bar
+                .as_ref()
+                .filter(|b| !b.is_hidden())
+                .map_or(0, |b| b.bottom_px());
+            let bottom_px = self.dock.reserved_strip_px();
+            workarea::apply_monitor_work_area(
+                self.dock.display.rect,
+                top_px,
+                bottom_px,
+                force,
+                explorer_running,
+            );
+        }
+        for d in &self.secondary {
+            if !d.is_fullscreen_hidden() {
+                workarea::apply_monitor_work_area(
+                    d.display.rect,
+                    0,
+                    d.reserved_strip_px(),
+                    force,
+                    explorer_running,
+                );
+            }
+        }
+    }
+
     // Propagate a saved change before another screen handles input and saves its copy.
     fn sync_config(&mut self, source: HWND, relayout: bool) {
         let cfg = if source == self.dock.hwnd {
-            if !std::mem::take(&mut self.dock.config_dirty) || self.secondary.is_empty() { return; }
+            if !std::mem::take(&mut self.dock.config_dirty) { return; }
+            self.sync_work_areas(true);
+            if self.secondary.is_empty() { return; }
             self.dock.cfg.clone()
         } else {
             let Some(d) = self.secondary.iter_mut().find(|d| d.hwnd == source) else { return };
             if !std::mem::take(&mut d.config_dirty) { return; }
             self.dock.mirror_config(&d.cfg, relayout);
+            self.sync_work_areas(true);
             self.dock.cfg.clone()
         };
         for d in &mut self.secondary { if d.hwnd != source { d.mirror_config(&cfg, relayout); } }
@@ -909,7 +952,10 @@ impl App {
                     self.dock.handle(DockEv::DisplayChanged);
                     return true;
                 }
-                if primary && matches!(de, DockEv::DisplaySettled) { self.reconcile_displays(); }
+                if primary && matches!(de, DockEv::DisplaySettled) {
+                    self.reconcile_displays();
+                    self.sync_work_areas(true);
+                }
                 if primary && matches!(de, DockEv::Backdrop(true)) {
                     for d in &mut self.secondary { d.handle(DockEv::Backdrop(true)); }
                 }
@@ -931,6 +977,8 @@ impl App {
                     }
                     // Explorer's ABN_FULLSCREENAPP is unreliable with its taskbar hidden: ask on every refresh
                     self.update_fullscreen();
+                    // Keep work area intact on both rs-shell (no Explorer) and Explorer-hidden sessions.
+                    self.sync_work_areas(false);
                 }
                 let action = if primary { self.dock.handle(de) } else {
                     let Some(d) = self.secondary.iter_mut().find(|d| d.hwnd == source) else { return true };
@@ -1485,6 +1533,7 @@ Copy topbar.exe to a normal folder (for example %ProgramFiles%\\topbar) and star
     app.dock.start();
     app.push_running_snapshot();
     app.reconcile_displays();
+    app.sync_work_areas(true);
     if want_widgets {
         widgets::start(); // after the bar and dock reserved their strips, so the work area is final
     }
@@ -1664,6 +1713,12 @@ Copy topbar.exe to a normal folder (for example %ProgramFiles%\\topbar) and star
         }
         for d in &mut app.secondary { destroy_dock(d); }
         app.dock.shutdown();
+        if !winrust_adapter::is_restart_requested() && taskbar::explorer_pid().is_none() {
+            workarea::restore_monitor_work_area(app.dock.display.rect);
+            for d in &app.secondary {
+                workarea::restore_monitor_work_area(d.display.rect);
+            }
+        }
         dropfiles::unregister(hwnd);
         tray::stop();
         if !winrust_adapter::is_restart_requested() {

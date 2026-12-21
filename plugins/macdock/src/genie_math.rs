@@ -100,6 +100,32 @@ pub fn shape_with_dir(win: R, icon: R, p: f64, dir: GenieDir) -> Vec<(f64, f64, 
         .collect()
 }
 
+/// Win32 `WPF_RESTORETOMAXIMIZED` (`0x0002`) flag inside `WINDOWPLACEMENT.flags`.
+pub const WPF_RESTORETOMAXIMIZED_FLAG: u32 = 0x0002;
+
+/// Returns `true` when a minimized window was maximized before minimizing and must be restored
+/// with `SW_SHOWMAXIMIZED` (idempotent) instead of `SW_RESTORE`.
+pub const fn should_restore_maximized(placement_flags: u32) -> bool {
+    (placement_flags & WPF_RESTORETOMAXIMIZED_FLAG) != 0
+}
+
+/// Deduplicates a `minimized` restore list (back-to-front order) and reports whether `front`
+/// is already covered so callers never queue a second async `SW_RESTORE` that un-maximizes it.
+pub fn dedup_restore_order(minimized: &[isize], front: isize) -> (Vec<isize>, bool) {
+    let mut out = Vec::with_capacity(minimized.len());
+    let mut front_included = false;
+    for &h in minimized.iter().rev() {
+        if h == 0 || out.contains(&h) {
+            continue;
+        }
+        if h == front {
+            front_included = true;
+        }
+        out.push(h);
+    }
+    (out, front_included)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,5 +262,21 @@ mod tests {
                 assert!((y - ey).abs() <= 1e-12);
             }
         }
+    }
+
+    #[test]
+    fn maximized_restore_uses_maximized_flag_and_dedups_front() {
+        assert!(should_restore_maximized(WPF_RESTORETOMAXIMIZED_FLAG));
+        assert!(should_restore_maximized(0x0001 | WPF_RESTORETOMAXIMIZED_FLAG));
+        assert!(!should_restore_maximized(0));
+        assert!(!should_restore_maximized(0x0001));
+
+        let (order, front_in) = dedup_restore_order(&[101, 202, 101, 0], 101);
+        assert_eq!(order, vec![101, 202]);
+        assert!(front_in);
+
+        let (order2, front_in2) = dedup_restore_order(&[202], 101);
+        assert_eq!(order2, vec![202]);
+        assert!(!front_in2);
     }
 }
