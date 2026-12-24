@@ -10,7 +10,7 @@
 //! A worker stuck that long is logged to hang.log and replaced; the dock shows the plain wallpaper glass meanwhile.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 
@@ -53,14 +53,67 @@ pub const WM_BACKDROP: u32 = WM_APP + 20;
 const MAX_WINDOWS: usize = 8;
 /// A worker busy this long is stuck in the capture API or the driver, not slow: a job takes a few ms.
 const STUCK_MS: u64 = 3000;
-/// Workers replaced per dock before live glass gives up for the run (a stuck one keeps its thread and device).
-const MAX_RESTARTS: u32 = 3;
+/// Workers replaced per burst before pausing live capture briefly (resets after 5 min of clean uptime).
+const MAX_RESTARTS: u32 = 6;
+/// Cooldown before retrying PrintWindow on a specific HWND that stalled the capture worker.
+const BLOCKED_HWND_COOLDOWN_MS: u64 = 60_000;
+/// Window of clean uptime after which the restart counter resets.
+const RESTART_RESET_MS: u64 = 300_000;
+/// Cooldown before automatically reviving the capture worker after hitting `MAX_RESTARTS`.
+const DEGRADED_RECOVERY_MS: u64 = 30_000;
 /// borderless window capture is missing (Windows 10): live backdrop off for the rest of the run
 static NO_BORDERLESS: AtomicBool = AtomicBool::new(false);
 /// low-VRAM (<= 256 MiB) or VirtualBox SVGA / software adapter detected: WGC live capture disabled
 /// while preserving async wallpaper liquid-glass frost (`PRESERVE_ASYNC_FROST_WHEN_WGC_OFF == true`).
 static LOW_VRAM_OR_VBOX: AtomicBool = AtomicBool::new(false);
 static GPU_GUARD_CHECKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+static WGC_SUPPORTED_CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+const WGC_PROBE_TIMEOUT_MS: u64 = 1200;
+
+/// Evaluates whether Windows.Graphics.Capture is usable WITHOUT ever touching the UI thread.
+/// On broken/crashed CaptureService systems (`EventID 7023 %%126`), `GraphicsCaptureSession::IsSupported()`
+/// can stall WinRT/DCOM for 120 s; running it on a detached probe with a 1.2 s deadline keeps startup instant
+/// and falls back cleanly to off-UI `PrintWindow` live glass.
+fn probe_wgc_supported_off_ui() -> bool {
+    *WGC_SUPPORTED_CACHE.get_or_init(|| {
+        if crate::winrust_adapter::is_win10_fallback() {
+            NO_BORDERLESS.store(true, Ordering::Relaxed);
+            return false;
+        }
+        if is_low_vram_or_vbox_gpu() {
+            LOW_VRAM_OR_VBOX.store(true, Ordering::Relaxed);
+            return false;
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel::<bool>(1);
+        let spawned = std::thread::Builder::new()
+            .name("wgc-probe".into())
+            .spawn(move || {
+                let _com = crate::hang::ComGuard::init_mta();
+                let supported = GraphicsCaptureSession::IsSupported().unwrap_or(false);
+                let _ = tx.send(supported);
+            })
+            .is_ok();
+        if !spawned {
+            return false;
+        }
+        match rx.recv_timeout(std::time::Duration::from_millis(WGC_PROBE_TIMEOUT_MS)) {
+            Ok(supported) => {
+                if !supported {
+                    NO_BORDERLESS.store(true, Ordering::Relaxed);
+                }
+                supported
+            }
+            Err(_) => {
+                NO_BORDERLESS.store(true, Ordering::Relaxed);
+                crate::winrust_adapter::log_diagnostic(
+                    "component=backdrop wgc_probe=timeout_1200ms fallback=print_window",
+                );
+                false
+            }
+        }
+    })
+}
 
 fn is_low_vram_or_vbox_gpu() -> bool {
     *GPU_GUARD_CHECKED.get_or_init(|| {
@@ -251,8 +304,9 @@ struct BackdropOutput {
 /// Between a dock and its worker.
 #[derive(Default)]
 struct Shared {
-    busy_since: AtomicU64, // ms (now_ms) when the running job began, 0 = idle
-    worker: AtomicU32,     // thread ids, for hang.log
+    busy_since: AtomicU64,      // ms (now_ms) when the running job began, 0 = idle
+    capturing_hwnd: AtomicIsize, // HWND currently inside PrintWindow (0 = none)
+    worker: AtomicU32,          // thread ids, for hang.log
     closer: AtomicU32,
     out: Mutex<Option<BackdropOutput>>, // finished captures the dock has not taken yet
 }
@@ -285,6 +339,8 @@ struct Captures {
     needs_pw_poll: bool,
     notify: isize,
     pending: Arc<AtomicBool>,
+    shared: Arc<Shared>,
+    blocked_hwnds: Arc<Mutex<HashMap<isize, u64>>>,
     region: RECT,
 }
 
@@ -292,7 +348,9 @@ fn spawn_worker(
     notify: isize,
     pending: Arc<AtomicBool>,
     shared: Arc<Shared>,
-    wgc_enabled: bool,
+    wgc_flag: Arc<AtomicBool>,
+    blocked_hwnds: Arc<Mutex<HashMap<isize, u64>>>,
+    allow_wgc_probe: bool,
 ) -> Option<Sender<Job>> {
     let (tx, rx) = channel::<Job>();
     std::thread::Builder::new()
@@ -302,6 +360,8 @@ fn spawn_worker(
                 shared.worker.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
                 let _hang_guard = crate::hang::register_scoped("glass-capture");
                 let _com = crate::hang::ComGuard::init_mta();
+                let wgc_enabled = allow_wgc_probe && probe_wgc_supported_off_ui();
+                wgc_flag.store(wgc_enabled, Ordering::Release);
                 let wgc = if wgc_enabled {
                     let gen = CAP_DEV_GEN.load(Ordering::Acquire);
                     capture_device(gen).map(|(dev, ctx, rt)| WgcState {
@@ -314,6 +374,9 @@ fn spawn_worker(
                 } else {
                     None
                 };
+                if wgc.is_none() {
+                    wgc_flag.store(false, Ordering::Release);
+                }
                 crate::winrust_adapter::log_diagnostic(&format!(
                     "component=backdrop worker_started mode={}",
                     if wgc.is_some() { "wgc+print_window" } else { "print_window" }
@@ -327,6 +390,8 @@ fn spawn_worker(
                     needs_pw_poll: false,
                     notify,
                     pending,
+                    shared: shared.clone(),
+                    blocked_hwnds,
                     region: RECT::default(),
                 };
                 while let Ok(mut job) = rx.recv() {
@@ -574,13 +639,61 @@ impl Captures {
 
     /// Captures `hwnd`'s slice under `region` via `PrintWindow(PW_RENDERFULLCONTENT)`.
     /// Works on VirtualBox VBoxSVGA, low-VRAM adapters, and Windows 10 with zero yellow borders.
+    /// Skips unresponsive, fullscreen borderless/GPU, or recently-stalled windows so they render
+    /// through real DWM translucent frosted glass (`punch_unreadable`) instead of stalling or turning black.
     fn capture_print_window(&mut self, hwnd: HWND, ext_rect: RECT, region: RECT) -> Option<Strip> {
+        let hv = hwnd.0 as isize;
+        let now = now_ms();
+        if let Ok(mut map) = self.blocked_hwnds.lock() {
+            map.retain(|_, &mut until| until > now);
+            if map.contains_key(&hv) {
+                return None;
+            }
+        }
         unsafe {
             if IsHungAppWindow(hwnd).as_bool() {
                 return None;
             }
             let mut wr = RECT::default();
             if GetWindowRect(hwnd, &mut wr).is_err() {
+                return None;
+            }
+            // Captionless fullscreen apps/games (e.g. DirectX/Vulkan borderless) often stall or return
+            // black frames on PrintWindow; let DWM composite real live translucent glass over them.
+            let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+            if (style & WS_CAPTION.0) != WS_CAPTION.0 {
+                use windows::Win32::Graphics::Gdi::{
+                    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+                };
+                let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                let mut mi = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetMonitorInfoW(mon, &mut mi).as_bool() {
+                    let mr = mi.rcMonitor;
+                    if wr.left <= mr.left + 2
+                        && wr.top <= mr.top + 2
+                        && wr.right >= mr.right - 2
+                        && wr.bottom >= mr.bottom - 2
+                    {
+                        return None;
+                    }
+                }
+            }
+            // Fast 60 ms responsiveness probe before synchronous PrintWindow so a busy app never
+            // stalls the capture worker for 3 s.
+            let mut _probe_res: usize = 0;
+            if SendMessageTimeoutW(
+                hwnd,
+                WM_NULL,
+                WPARAM(0),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                60,
+                Some(&mut _probe_res),
+            ) == windows::Win32::Foundation::LRESULT(0)
+            {
                 return None;
             }
             let crop = compute_print_window_crop(
@@ -593,8 +706,10 @@ impl Captures {
             let scratch = PwScratch::ensure(&mut self.pw_scratch, ww, wh)?;
             let buf = std::slice::from_raw_parts_mut(scratch.bits, (ww as usize) * (wh as usize) * 4);
             buf.fill(0);
+            self.shared.capturing_hwnd.store(hv, Ordering::Relaxed);
             let ok = PrintWindow(hwnd, scratch.dc, PRINT_WINDOW_FLAGS(2)).as_bool()
                 || PrintWindow(hwnd, scratch.dc, PRINT_WINDOW_FLAGS(0)).as_bool();
+            self.shared.capturing_hwnd.store(0, Ordering::Relaxed);
             if !ok {
                 return None;
             }
@@ -754,9 +869,12 @@ pub struct Backdrop {
     notify: isize,
     pending: Arc<AtomicBool>,
     shared: Arc<Shared>,
-    wgc_enabled: bool,
-    jobs: Option<Sender<Job>>, // None: live glass is off (no worker would start, or too many got stuck)
+    wgc_enabled: Arc<AtomicBool>,
+    blocked_hwnds: Arc<Mutex<HashMap<isize, u64>>>,
+    jobs: Option<Sender<Job>>, // None: live capture paused in cooldown (plate renders translucent frosted glass)
     restarts: u32,
+    last_restart_ms: u64,
+    degraded_since_ms: u64,
     strips: Vec<Strip>,
     unreadable: Vec<RECT>,
     needs_pw_poll: bool,
@@ -779,23 +897,22 @@ impl Drop for Backdrop {
 
 impl Backdrop {
     pub fn new(notify: HWND, primary: bool) -> Option<Backdrop> {
-        // Select WGC on real Windows 11 hardware GPUs; fall back cleanly to off-UI
-        // PrintWindow(PW_RENDERFULLCONTENT) on Windows 10, VirtualBox VBoxSVGA, and low-VRAM adapters
-        // so live app windows behind the dock still update automatically with 0 yellow borders.
-        let wgc_enabled = if crate::winrust_adapter::is_win10_fallback() {
-            NO_BORDERLESS.store(true, Ordering::Relaxed);
-            false
-        } else if is_low_vram_or_vbox_gpu() {
-            LOW_VRAM_OR_VBOX.store(true, Ordering::Relaxed);
-            false
-        } else {
-            GraphicsCaptureSession::IsSupported().unwrap_or(false)
-        };
+        // Never run DXGI or WinRT `GraphicsCaptureSession::IsSupported()` synchronously on the UI thread:
+        // a broken CaptureService can stall DCOM for 120 s and freeze Dock startup. Probe off-UI in the worker.
         unsafe {
             let notify = notify.0 as isize;
             let pending = Arc::new(AtomicBool::new(false));
             let shared = Arc::new(Shared::default());
-            let jobs = Some(spawn_worker(notify, pending.clone(), shared.clone(), wgc_enabled)?);
+            let wgc_enabled = Arc::new(AtomicBool::new(false));
+            let blocked_hwnds = Arc::new(Mutex::new(HashMap::new()));
+            let jobs = Some(spawn_worker(
+                notify,
+                pending.clone(),
+                shared.clone(),
+                wgc_enabled.clone(),
+                blocked_hwnds.clone(),
+                true,
+            )?);
             let mut hooks = Vec::with_capacity(4);
             if primary {
                 NOTIFY.set(notify);
@@ -811,8 +928,11 @@ impl Backdrop {
                 pending,
                 shared,
                 wgc_enabled,
+                blocked_hwnds,
                 jobs,
                 restarts: 0,
+                last_restart_ms: 0,
+                degraded_since_ms: 0,
                 strips: Vec::new(),
                 unreadable: Vec::new(),
                 needs_pw_poll: false,
@@ -823,7 +943,7 @@ impl Backdrop {
     }
 
     pub fn engine_name(&self) -> &'static str {
-        if self.wgc_enabled { "wgc+print_window" } else { "print_window" }
+        if self.wgc_enabled.load(Ordering::Acquire) { "wgc+print_window" } else { "print_window" }
     }
 
     /// True when at least one window behind the dock is being captured via `PrintWindow` (needs periodic poll).
@@ -864,9 +984,24 @@ impl Backdrop {
         }
     }
 
-    /// Take the strips the worker finished. True when there were any, or the glass fell back to the wallpaper.
+    /// Take the strips the worker finished. True when there were any, or the glass switched fallback mode.
     pub fn take(&mut self) -> bool {
         let mut changed = self.check_stuck();
+        if self.jobs.is_none()
+            && self.degraded_since_ms != 0
+            && now_ms().saturating_sub(self.degraded_since_ms) >= DEGRADED_RECOVERY_MS
+        {
+            // Automatically revive capture after cooldown so transient GPU/app stalls never kill live glass forever.
+            self.restarts = 0;
+            self.degraded_since_ms = 0;
+            self.replace_worker("cooldown_recovery");
+            if let Some(tx) = &self.jobs {
+                if self.region.right > self.region.left && self.region.bottom > self.region.top {
+                    let _ = tx.send(Job::Update { region: self.region, poll: false });
+                }
+            }
+            changed = true;
+        }
         if let Ok(mut o) = self.shared.out.try_lock() {
             if let Some(v) = o.take() {
                 self.strips = v.strips;
@@ -895,6 +1030,12 @@ impl Backdrop {
         if self.jobs.is_none() || since == 0 || now_ms().saturating_sub(since) < STUCK_MS {
             return false;
         }
+        let offending = self.shared.capturing_hwnd.load(Ordering::Relaxed);
+        if offending != 0 {
+            if let Ok(mut map) = self.blocked_hwnds.lock() {
+                map.insert(offending, now_ms() + BLOCKED_HWND_COOLDOWN_MS);
+            }
+        }
         let threads = [
             ("glass-capture", self.shared.worker.load(Ordering::Relaxed)),
             ("capture-close", self.shared.closer.load(Ordering::Relaxed)),
@@ -904,26 +1045,38 @@ impl Backdrop {
         if let Some(tx) = &self.jobs {
             let _ = tx.send(Job::Update { region: self.region, poll: false });
         }
-        let had = !self.strips.is_empty() || !self.unreadable.is_empty();
         self.strips.clear();
         self.unreadable.clear();
         self.needs_pw_poll = false;
-        had
+        true
     }
 
     fn replace_worker(&mut self, _why: &str) {
         self.jobs = None;
+        let now = now_ms();
+        if self.last_restart_ms != 0 && now.saturating_sub(self.last_restart_ms) >= RESTART_RESET_MS {
+            self.restarts = 0;
+        }
+        self.last_restart_ms = now;
         self.restarts += 1;
         if self.restarts > MAX_RESTARTS {
-            return; // wallpaper glass for the rest of the run
+            self.degraded_since_ms = now;
+            return; // render translucent frosted glass until cooldown expires
         }
         // If WGC hung once, drop back to pure PrintWindow on the replacement worker.
-        self.wgc_enabled = false;
+        self.wgc_enabled.store(false, Ordering::Release);
         // Lock-free generation bump: UI thread never touches `CAP_DEV.lock()`.
         CAP_DEV_GEN.fetch_add(1, Ordering::AcqRel);
         self.shared = Arc::new(Shared::default());
         self.pending = Arc::new(AtomicBool::new(false));
-        self.jobs = spawn_worker(self.notify, self.pending.clone(), self.shared.clone(), self.wgc_enabled);
+        self.jobs = spawn_worker(
+            self.notify,
+            self.pending.clone(),
+            self.shared.clone(),
+            self.wgc_enabled.clone(),
+            self.blocked_hwnds.clone(),
+            false,
+        );
     }
 
     pub fn region(&self) -> RECT {
@@ -937,22 +1090,17 @@ impl Backdrop {
         }
     }
 
-    /// Converts any area overlapped by an unreadable (e.g. elevated Admin) window from opaque wallpaper
-    /// into bright translucent frosted glass so the live window behind the dock still shines through.
+    /// Converts any area overlapped by an unreadable (e.g. elevated Admin, fullscreen GPU, or busy)
+    /// window — or the entire plate while capture is in cooldown (`self.jobs.is_none()`) — from opaque
+    /// wallpaper into bright translucent frosted glass so live content behind the dock always shines through.
     pub fn punch_unreadable(&self, layer: &mut Pixmap, layer_screen_x: i32, layer_screen_y: i32) {
-        if self.unreadable.is_empty() {
+        let degraded = self.jobs.is_none();
+        if !degraded && self.unreadable.is_empty() {
             return;
         }
         let (lw, lh) = (layer.width() as i32, layer.height() as i32);
         let data = layer.data_mut();
-        for ur in &self.unreadable {
-            let x0 = (ur.left - layer_screen_x).clamp(0, lw);
-            let y0 = (ur.top - layer_screen_y).clamp(0, lh);
-            let x1 = (ur.right - layer_screen_x).clamp(0, lw);
-            let y1 = (ur.bottom - layer_screen_y).clamp(0, lh);
-            if x1 <= x0 || y1 <= y0 {
-                continue;
-            }
+        let punch_rect = |data: &mut [u8], x0: i32, y0: i32, x1: i32, y1: i32| {
             for y in y0..y1 {
                 for x in x0..x1 {
                     let i = ((y * lw + x) * 4) as usize;
@@ -969,6 +1117,20 @@ impl Backdrop {
                     data[i + 3] = a as u8;
                 }
             }
+        };
+        if degraded {
+            punch_rect(data, 0, 0, lw, lh);
+            return;
+        }
+        for ur in &self.unreadable {
+            let x0 = (ur.left - layer_screen_x).clamp(0, lw);
+            let y0 = (ur.top - layer_screen_y).clamp(0, lh);
+            let x1 = (ur.right - layer_screen_x).clamp(0, lw);
+            let y1 = (ur.bottom - layer_screen_y).clamp(0, lh);
+            if x1 <= x0 || y1 <= y0 {
+                continue;
+            }
+            punch_rect(data, x0, y0, x1, y1);
         }
     }
 }

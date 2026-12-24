@@ -67,9 +67,10 @@ pub fn minimize_all(wins: &[HWND]) {
 /// (which would race against the first and un-maximize a previously maximized window).
 fn activate_restored_non_blocking(h: HWND, already_restored: bool) {
     use windows::Win32::UI::WindowsAndMessaging::{
-        AllowSetForegroundWindow, BringWindowToTop, FlashWindowEx, IsWindow,
-        SetForegroundWindow, SetWindowPos, FLASHWINFO, FLASHW_CAPTION,
-        FLASHW_TRAY, HWND_TOP, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        AllowSetForegroundWindow, BringWindowToTop, FlashWindowEx, GetForegroundWindow,
+        IsHungAppWindow, IsIconic, IsWindow, SetForegroundWindow, SetWindowPos,
+        SwitchToThisWindow, FLASHWINFO, FLASHW_CAPTION, FLASHW_TRAY, HWND_TOP,
+        SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     };
     unsafe {
         if h.0.is_null() || !IsWindow(h).as_bool() {
@@ -78,12 +79,28 @@ fn activate_restored_non_blocking(h: HWND, already_restored: bool) {
         if !already_restored {
             shell::restore(h);
         }
+        // Wait briefly off the UI thread for `ShowWindowAsync` to clear `IsIconic`,
+        // otherwise `SetForegroundWindow` arrives while the window is still minimized and is ignored.
+        for _ in 0..20 {
+            if !IsIconic(h).as_bool() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         let pid = shell::window_pid(h);
         if pid != 0 {
             let _ = AllowSetForegroundWindow(pid);
         }
-        if SetForegroundWindow(h).as_bool() {
+        if SetForegroundWindow(h).as_bool() && GetForegroundWindow() == h {
             return;
+        }
+        if !IsHungAppWindow(h).as_bool() {
+            SwitchToThisWindow(h, true);
+            let _ = SetForegroundWindow(h);
+            if GetForegroundWindow() == h {
+                return;
+            }
+            let _ = BringWindowToTop(h);
         }
         let _ = SetWindowPos(
             h,
@@ -94,15 +111,16 @@ fn activate_restored_non_blocking(h: HWND, already_restored: bool) {
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
         );
-        let _ = BringWindowToTop(h);
-        let fi = FLASHWINFO {
-            cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
-            hwnd: h,
-            dwFlags: FLASHW_CAPTION | FLASHW_TRAY,
-            uCount: 1,
-            dwTimeout: 0,
-        };
-        let _ = FlashWindowEx(&fi);
+        if GetForegroundWindow() != h {
+            let fi = FLASHWINFO {
+                cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
+                hwnd: h,
+                dwFlags: FLASHW_CAPTION | FLASHW_TRAY,
+                uCount: 1,
+                dwTimeout: 0,
+            };
+            let _ = FlashWindowEx(&fi);
+        }
     }
 }
 
@@ -1534,6 +1552,10 @@ impl Genie {
     /// Plays the window coming out of the dock, then restores it. Restores at once if there is no snapshot.
     /// Every minimized window of the app comes out with its own genie, the front one last (on top).
     pub fn restore(&mut self, front: HWND, minimized: Vec<HWND>, anchor: GenieAnchor) {
+        if minimized.is_empty() && !unsafe { windows::Win32::UI::WindowsAndMessaging::IsIconic(front) }.as_bool() {
+            shell::activate(front);
+            return;
+        }
         // back to front as they went into the dock (unknown ones at the back); the front one returns last and
         // gets the focus. restore_all brings them back in this same order, each on top of the one before.
         let mut order: Vec<HWND> = minimized.clone();

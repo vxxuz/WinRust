@@ -508,6 +508,7 @@ pub enum CliAction {
     Version,
     DumpTrace,
     HangDump { pid: u32 },
+    RunDialog,
 }
 
 /// Parses CLI arguments (pass `std::env::args().skip(1)`).
@@ -522,6 +523,7 @@ where
     let mut version = false;
     let mut dump_trace = false;
     let mut hang_dump = false;
+    let mut run_dialog = false;
     let mut dump_pid: u32 = 0;
     let mut expect_pid = false;
     for arg in args {
@@ -539,11 +541,14 @@ where
             "--dump-trace" => dump_trace = true,
             "--hang-dump" => hang_dump = true,
             "--dump-pid" => expect_pid = true,
+            "--run-dialog" => run_dialog = true,
             _ => {}
         }
     }
     if version {
         CliAction::Version
+    } else if run_dialog {
+        CliAction::RunDialog
     } else if restore {
         CliAction::Restore
     } else if hang_dump && dump_pid != 0 {
@@ -560,7 +565,11 @@ where
 /// Returns the required mutex acquisition retry count (`100ms` per attempt) for a given [`CliAction`].
 pub const fn mutex_retry_count(action: CliAction) -> u32 {
     match action {
-        CliAction::Restore | CliAction::Version | CliAction::DumpTrace | CliAction::HangDump { .. } => 0,
+        CliAction::Restore
+        | CliAction::Version
+        | CliAction::DumpTrace
+        | CliAction::HangDump { .. }
+        | CliAction::RunDialog => 0,
         CliAction::Restart { .. } => RESTART_MUTEX_RETRIES,
         CliAction::RunNormal { .. } => NORMAL_MUTEX_RETRIES,
     }
@@ -1088,11 +1097,117 @@ pub fn resolve_installed_arke_exe() -> Option<String> {
         .map(|p| p.to_string_lossy().into_owned())
 }
 
+/// Returns `true` when `target` refers to the native Windows Run dialog shell shortcut.
+pub fn is_run_dialog_target(target: &str) -> bool {
+    let lc = target.trim().trim_matches('"').replace('/', "\\").to_ascii_lowercase();
+    matches!(
+        lc.as_str(),
+        "shell:::{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}"
+            | "::{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}"
+            | "shell:appsfolder\\microsoft.windows.shell.rundialog"
+    )
+}
+
+/// Opens the native Windows Run dialog (`shell32.dll!RunFileDlg`, ordinal 61) in a strictly
+/// de-elevated child helper (`topbar.exe --run-dialog`) so `Win + R` and `Win + X -> Run`
+/// work reliably even when `explorer.exe` is permanently disabled as shell.
+pub fn open_run_dialog() -> bool {
+    #[cfg(windows)]
+    {
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(u32::MAX);
+        }
+        let Ok(exe) = std::env::current_exe() else {
+            return false;
+        };
+        launch_direct_exe_deelevated(&exe.to_string_lossy(), Some("--run-dialog"))
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
+/// Runs the modal native Windows Run dialog (`shell32.dll!#61` / `RunFileDlg`) inside the
+/// de-elevated `--run-dialog` helper process. Uses a local mutex to avoid stacking duplicate
+/// dialogs on repeated `Win + R` taps.
+#[cfg(windows)]
+pub fn run_native_run_dialog() {
+    use windows::core::{w, PCSTR, PCWSTR};
+    use windows::Win32::Foundation::{CloseHandle, FreeLibrary, GetLastError, ERROR_ALREADY_EXISTS, HWND};
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows::Win32::System::Threading::CreateMutexW;
+    use windows::Win32::UI::HiDpi::{
+        SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::HICON;
+
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let mtx = CreateMutexW(None, false, w!("Local\\MacDock-RunDialog")).ok();
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            if let Some(h) = mtx {
+                let _ = CloseHandle(h);
+            }
+            return;
+        }
+        if let Some(profile) = std::env::var_os("USERPROFILE") {
+            let _ = std::env::set_current_dir(profile);
+        }
+        let com_ok = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+        let mut opened = false;
+        if let Ok(lib) = LoadLibraryW(w!("shell32.dll")) {
+            // Ordinal 61 = RunFileDlg(HWND, HICON, LPCWSTR dir, LPCWSTR title, LPCWSTR desc, UINT flags)
+            if let Some(proc_fn) = GetProcAddress(lib, PCSTR(61usize as *const u8)) {
+                type RunFileDlgFn = unsafe extern "system" fn(
+                    HWND,
+                    HICON,
+                    PCWSTR,
+                    PCWSTR,
+                    PCWSTR,
+                    u32,
+                );
+                let run_dlg: RunFileDlgFn = std::mem::transmute(proc_fn);
+                run_dlg(
+                    HWND::default(),
+                    HICON::default(),
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    0,
+                );
+                opened = true;
+            }
+            let _ = FreeLibrary(lib);
+        }
+        if com_ok {
+            CoUninitialize();
+        }
+        if let Some(h) = mtx {
+            let _ = CloseHandle(h);
+        }
+        if !opened {
+            let _ = launch_shell_target_deelevated(
+                "shell:::{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}",
+                None,
+            );
+        }
+    }
+}
+
 /// Launches any application, shortcut, folder, document, or URL strictly de-elevated (`SEC-02`, `AC-SEC-01`).
 /// Never falls back to raw `ShellExecuteW` while running elevated.
 /// Exported for SA1, SA3, and SA4.
 pub fn launch_deelevated(target: &str, args: Option<&str>) -> bool {
     let clean = target.trim().trim_matches('"');
+    #[cfg(windows)]
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(u32::MAX);
+    }
+    if is_run_dialog_target(clean) {
+        return open_run_dialog();
+    }
     #[cfg(windows)]
     {
         let arke_exe = resolve_installed_arke_exe();
@@ -1722,6 +1837,10 @@ mod win32 {
     /// Borrows the interactive session's unelevated primary token from `sihost.exe` (rank 0) or `explorer.exe` (rank 1)
     /// and starts `cmdline` with `CreateProcessWithTokenW` (`SEC-02`).
     pub fn as_session_user_cmdline(cmdline: &str) -> bool {
+        as_session_user_cmdline_in_dir(cmdline, None)
+    }
+
+    pub fn as_session_user_cmdline_in_dir(cmdline: &str, work_dir: Option<&str>) -> bool {
         unsafe {
             let mut mine = 0u32;
             ProcessIdToSessionId(std::process::id(), &mut mine);
@@ -1752,7 +1871,11 @@ mod win32 {
             }
             let _ = CloseHandle(snap);
             donors.sort();
-            let dir = std::env::var("USERPROFILE").map(|d| wide_z(&d)).unwrap_or_else(|_| vec![0]);
+            let dir_str = work_dir
+                .filter(|d| !d.trim().is_empty() && Path::new(d).is_dir())
+                .map(str::to_string)
+                .or_else(|| std::env::var("USERPROFILE").ok());
+            let dir = dir_str.map(|d| wide_z(&d)).unwrap_or_else(|| vec![0]);
             for (_, pid) in donors {
                 let Ok(proc_h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
                     continue;
@@ -1931,26 +2054,44 @@ mod win32 {
             .is_ok()
     }
 
-    pub fn spawn_unelevated_cmdline(exe: &str, args: Option<&str>) -> bool {
+    pub fn spawn_unelevated_cmdline_in_dir(exe: &str, args: Option<&str>, work_dir: Option<&str>) -> bool {
         let mut cmd = std::process::Command::new(exe);
         if let Some(a) = args.filter(|s| !s.trim().is_empty()) {
             cmd.raw_arg(a);
         }
+        if let Some(d) = work_dir.filter(|d| !d.trim().is_empty() && Path::new(d).is_dir()) {
+            cmd.current_dir(d);
+        }
         cmd.spawn().is_ok()
     }
 
-    pub fn launch_direct_exe_deelevated(exe: &str, args: Option<&str>) -> bool {
+    pub fn spawn_unelevated_cmdline(exe: &str, args: Option<&str>) -> bool {
+        spawn_unelevated_cmdline_in_dir(exe, args, None)
+    }
+
+    pub fn launch_direct_exe_deelevated_in_dir(exe: &str, args: Option<&str>, work_dir: Option<&str>) -> bool {
         let arg_str = args.unwrap_or("").trim();
         let cmdline = if arg_str.is_empty() {
             quote_win_arg(exe)
         } else {
             format!("{} {arg_str}", quote_win_arg(exe))
         };
+        let fallback_dir = Path::new(exe)
+            .parent()
+            .filter(|p| p.is_dir())
+            .map(|p| p.to_string_lossy().into_owned());
+        let effective_dir = work_dir
+            .filter(|d| !d.trim().is_empty() && Path::new(d).is_dir())
+            .or(fallback_dir.as_deref());
         if is_process_elevated() {
-            as_session_user_cmdline(&cmdline) || spawn_runas_basic(&cmdline)
+            as_session_user_cmdline_in_dir(&cmdline, effective_dir) || spawn_runas_basic(&cmdline)
         } else {
-            spawn_unelevated_cmdline(exe, (!arg_str.is_empty()).then_some(arg_str))
+            spawn_unelevated_cmdline_in_dir(exe, (!arg_str.is_empty()).then_some(arg_str), effective_dir)
         }
+    }
+
+    pub fn launch_direct_exe_deelevated(exe: &str, args: Option<&str>) -> bool {
+        launch_direct_exe_deelevated_in_dir(exe, args, None)
     }
 
     pub(super) fn launch_as_admin_win32(clean: &str) -> bool {
@@ -2050,16 +2191,134 @@ mod win32 {
         }
     }
 
+    /// Reads `(target_path, arguments, working_dir)` from a local `.lnk` file via `IShellLinkW`.
+    fn resolve_shell_link_details(lnk_path: &str) -> Option<(String, Option<String>, Option<String>)> {
+        use windows::core::{Interface, PCWSTR};
+        use windows::Win32::System::Com::{
+            CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ,
+        };
+        use windows::Win32::UI::Shell::{IShellLinkW, ShellLink, SLGP_RAWPATH};
+
+        let trim_wide = |buf: &[u16]| -> String {
+            let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            String::from_utf16_lossy(&buf[..n]).trim().to_string()
+        };
+        unsafe {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+            let persist: IPersistFile = link.cast().ok()?;
+            let w = wide_z(lnk_path);
+            persist.Load(PCWSTR(w.as_ptr()), STGM_READ).ok()?;
+            let mut path_buf = [0u16; 1024];
+            let _ = link.GetPath(&mut path_buf, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32);
+            let mut target = trim_wide(&path_buf);
+            if target.is_empty() || !Path::new(&target).exists() {
+                if let Some(p) = resolve_lnk_target(lnk_path) {
+                    target = p;
+                }
+            }
+            if target.is_empty() {
+                return None;
+            }
+            let mut arg_buf = [0u16; 2048];
+            let args = link
+                .GetArguments(&mut arg_buf)
+                .ok()
+                .map(|_| trim_wide(&arg_buf))
+                .filter(|s| !s.is_empty());
+            let mut dir_buf = [0u16; 1024];
+            let dir = link
+                .GetWorkingDirectory(&mut dir_buf)
+                .ok()
+                .map(|_| trim_wide(&dir_buf))
+                .filter(|s| !s.is_empty() && Path::new(s).is_dir());
+            Some((target, args, dir))
+        }
+    }
+
+    /// Activates a packaged UWP/MSIX app via `IApplicationActivationManager::ActivateApplication`
+    /// without relying on `explorer.exe`.
+    fn activate_packaged_aumid(aumid: &str, args: Option<&str>) -> bool {
+        use windows::core::PCWSTR;
+        use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_LOCAL_SERVER};
+        use windows::Win32::UI::Shell::{
+            ApplicationActivationManager, IApplicationActivationManager, AO_NONE,
+        };
+        unsafe {
+            let Ok(mgr) = CoCreateInstance::<_, IApplicationActivationManager>(
+                &ApplicationActivationManager,
+                None,
+                CLSCTX_LOCAL_SERVER,
+            ) else {
+                return false;
+            };
+            let w_aumid = wide_z(aumid);
+            let w_args = args.filter(|s| !s.trim().is_empty()).map(wide_z);
+            let args_ptr = w_args
+                .as_ref()
+                .map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr()));
+            mgr.ActivateApplication(PCWSTR(w_aumid.as_ptr()), args_ptr, AO_NONE)
+                .is_ok()
+        }
+    }
+
+    fn is_direct_runnable_exe(path: &str) -> bool {
+        !is_unc_path(path)
+            && Path::new(path).is_file()
+            && matches!(target_extension(path).as_str(), "exe" | "com")
+    }
+
     /// Launches non-exe targets (`.lnk`, `.bat`, `.cmd`, folders, URLs, `shell:*`, documents) strictly under
     /// the session user's Medium IL token (`SEC-02`, `SEC-SA3-03`: 0 bare system PATH spawns).
+    /// Resolves `.lnk` and `shell:AppsFolder\*` targets directly (bypassing `explorer.exe`) so apps launch
+    /// reliably even when `explorer.exe` is permanently disabled as shell (`rs-shell.exe`).
     pub fn launch_shell_target_deelevated(target: &str, args: Option<&str>) -> bool {
         let ext = target_extension(target);
-        if ext == "lnk" {
-            if let Some(resolved) = resolve_lnk_target(target) {
-                let r_lc = resolved.to_ascii_lowercase();
-                if r_lc.ends_with("\\arke.exe") && Path::new(&resolved).is_file() {
-                    return launch_direct_exe_deelevated(&resolved, args);
+        // 1. Direct `.lnk` shortcut -> resolve exe + args + working directory and launch directly.
+        if ext == "lnk" && Path::new(target).is_file() {
+            if let Some((exe, lnk_args, work_dir)) = resolve_shell_link_details(target) {
+                if is_direct_runnable_exe(&exe) {
+                    let merged_args = match (
+                        lnk_args.as_deref().filter(|s| !s.trim().is_empty()),
+                        args.filter(|s| !s.trim().is_empty()),
+                    ) {
+                        (Some(a), Some(b)) => Some(format!("{a} {b}")),
+                        (Some(a), None) => Some(a.to_string()),
+                        (None, Some(b)) => Some(b.to_string()),
+                        (None, None) => None,
+                    };
+                    if launch_direct_exe_deelevated_in_dir(&exe, merged_args.as_deref(), work_dir.as_deref()) {
+                        return true;
+                    }
                 }
+            }
+        }
+        // 2. `shell:AppsFolder\<id>` -> resolve Windows Settings, desktop `.exe` target, or packaged UWP AUMID directly.
+        let clean_norm = target.trim().replace('/', "\\");
+        if clean_norm.len() > 17 && clean_norm[..17].eq_ignore_ascii_case("shell:appsfolder\\") {
+            let id = &clean_norm[17..];
+            let id_lc = id.to_ascii_lowercase();
+            if id_lc.starts_with("windows.immersivecontrolpanel_") {
+                open_settings("ms-settings:");
+                return true;
+            }
+            if let Some(resolved) = resolve_lnk_target(target).filter(|p| is_direct_runnable_exe(p)) {
+                if launch_direct_exe_deelevated_in_dir(&resolved, args, None) {
+                    return true;
+                }
+            }
+            let pf = std::env::var("ProgramFiles").ok();
+            let pf86 = std::env::var("ProgramFiles(x86)").ok();
+            let sr = std::env::var("SystemRoot").ok();
+            if let Some(expanded) =
+                expand_appsfolder_known_folder(target, pf.as_deref(), pf86.as_deref(), sr.as_deref())
+                    .filter(|p| is_direct_runnable_exe(p))
+            {
+                if launch_direct_exe_deelevated_in_dir(&expanded, args, None) {
+                    return true;
+                }
+            }
+            if id.contains('!') && activate_packaged_aumid(id, args) {
+                return true;
             }
         }
         if is_process_elevated() {

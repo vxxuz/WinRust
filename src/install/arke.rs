@@ -1008,11 +1008,18 @@ pub(crate) fn arke_shortcut_aumid(lnk: &Path, target: &Path) -> Result<(), Strin
     if !stderr.is_empty() {
         winrust_common::error_log::log_warn("arke-shortcut", &format!("AUMID helper warning: {stderr}"));
     }
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(format!("powershell shortcut failed: {stderr}"))
+    if !out.status.success() {
+        return Err(format!("powershell shortcut failed: {stderr}"));
     }
+    // Flush shortcut bytes to disk so an immediate hard reset cannot leave a zero-filled .lnk file.
+    if let Ok(f) = fs::OpenOptions::new().write(true).open(lnk) {
+        let _ = f.sync_all();
+    }
+    let header = fs::read(lnk).map_err(|e| format!("reading {}: {e}", lnk.display()))?;
+    if header.len() < 4 || header[..4] != [0x4C, 0x00, 0x00, 0x00] {
+        return Err(format!("{}: invalid or corrupted .lnk header after save", lnk.display()));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

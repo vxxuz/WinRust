@@ -1696,10 +1696,10 @@ mod glass_bench {
         let t = std::time::Instant::now();
         let under = super::Flyout::glass_under(400, 300, pw, ph, s).unwrap();
         let cap = t.elapsed();
-        let _ = super::Flyout::glass_body(&under, pw, ph, w, 60.0, s); // the shadow's base, once
+        let _ = super::Flyout::glass_body(&under, true, pw, ph, w, 60.0, s); // the shadow's base, once
         let t = std::time::Instant::now();
         for k in 0..20 {
-            let _ = super::Flyout::glass_body(&under, pw, ph, w, 60.0 + k as f32 * 17.0, s);
+            let _ = super::Flyout::glass_body(&under, true, pw, ph, w, 60.0 + k as f32 * 17.0, s);
         }
         println!("capture+blur {:?}, cut {:?} per frame", cap, t.elapsed() / 20);
         let (gx, gy, gw, gh, r) = (super::MARGIN * s, super::MARGIN * s, w * s, 300.0 * s, super::GLASS_R * s);

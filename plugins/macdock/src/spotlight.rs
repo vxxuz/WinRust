@@ -647,11 +647,12 @@ impl Content for Spotlight {
     }
 
     fn opened(&mut self, hwnd: isize) {
-        NOTIFY.store(hwnd, Ordering::Relaxed);
+        NOTIFY.store(hwnd, Ordering::Release);
+        self.pick_up();
     }
 
     fn closing(&mut self) {
-        NOTIFY.store(0, Ordering::Relaxed);
+        NOTIFY.store(0, Ordering::Release);
     }
 
     fn data(&mut self) {

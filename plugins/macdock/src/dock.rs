@@ -153,6 +153,8 @@ pub enum DockEv {
 pub enum Act {
     Quit,
     Fullscreen,
+    /// bring an already-visible (non-minimized) window directly to the foreground on the UI thread
+    ActivateWindow(HWND),
     /// minimize these windows (the genie animates `fg` into its icon first)
     Minimize { fg: HWND, wins: Vec<HWND> },
     /// restore these minimized windows (back to front) and bring `front` forward
@@ -255,12 +257,12 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
 }
 
 /// Route launches through WinRust de-elevation / Settings routing so child apps never inherit Admin token.
-fn launch_target(target: &str) {
+fn launch_target(target: &str) -> bool {
     if target.to_ascii_lowercase().starts_with("ms-settings:") {
         crate::winrust_adapter::open_settings(target);
-        return;
+        return true;
     }
-    let _ = crate::winrust_adapter::launch_deelevated(target, None);
+    crate::winrust_adapter::launch_deelevated(target, None)
 }
 
 pub fn create_window() -> HWND {
@@ -497,11 +499,14 @@ pub struct Dock {
     plate_left: f64,
     plate_w: f64,
     seps: Vec<f64>,
-    running_now: HashMap<String, serde_json::Value>, // unpinned apps running at the last refresh
     clock: Instant,
     last_t: f64,
     pub awake: bool,
     hidden: bool, // game mode: a fullscreen app is in front
+    /// True while the user temporarily summoned the Dock over a fullscreen app (bottom edge or Win key).
+    fullscreen_revealed: bool,
+    /// True while a dock-anchored flyout (Apps / Win+X / Spotlight) is open so the Dock stays visible.
+    flyout_open: bool,
     sig: String,
     refreshes: u32,
     appbar: bool,
@@ -588,7 +593,8 @@ impl Dock {
             hwnd, cfg, display, config_dirty: false, shell: Shell::default(), dpi, screen_w, screen_h, fit_b: f64::MAX,
             win_w: 1.0, win_h: 1.0, items: Vec::new(), icons: HashMap::new(), surface: None, drawn: Vec::new(), frost: None, glass: None, system_dark: crate::sysctl::system_dark(), wall_settle: 0, wall_sig: (0, 0), backdrop, backdrop_gen: 0, bd_due: (false, false), bd_last: 0.0, bd_timer: false, bd_poll_on: false, behind: None, glass_layer: None, over: None, wall_strip: None,
             label: None, label_alpha: 0.0, menu_up: false, drag_files: false, label_at: (0.0, 0.0, 0.0, 0.0), hovered: None, plate_left: 0.0,
-            plate_w: 0.0, seps: Vec::new(), running_now: HashMap::new(), clock: now, last_t: 0.0, awake: false, hidden: false,
+            plate_w: 0.0, seps: Vec::new(), clock: now, last_t: 0.0, awake: false, hidden: false,
+            fullscreen_revealed: false, flyout_open: false,
             sig: String::new(), refreshes: 0, appbar: false, reserved: None,
             hide: 0.0, peek_until: now, last_near: now, edge_poll_fast: false, wall_dock_rgb: None,
             pressed: None, press_pt: (0.0, 0.0), dragging: false, drag_out: false, drag_x: 0.0,
@@ -647,6 +653,20 @@ impl Dock {
                 0,
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+            );
+        }
+    }
+
+    fn reassert_topmost_sync(&self) {
+        unsafe {
+            let _ = SetWindowPos(
+                self.hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
             );
         }
     }
@@ -775,6 +795,25 @@ impl Dock {
 
     pub fn is_fullscreen_hidden(&self) -> bool {
         self.hidden
+    }
+
+    /// True when the Dock window is actually hidden off-screen (`SW_HIDE`) because a fullscreen app
+    /// is active and the user has not summoned the Dock over it.
+    fn is_actively_hidden(&self) -> bool {
+        self.hidden && !self.fullscreen_revealed
+    }
+
+    /// Keeps the Dock visible while a dock-aligned flyout (`Apps`, `Win + X`, `Spotlight`) is open,
+    /// then allows it to auto-hide cleanly once closed (especially over fullscreen apps).
+    pub fn set_flyout_open(&mut self, open: bool) {
+        if self.flyout_open == open {
+            return;
+        }
+        self.flyout_open = open;
+        if !open && (self.hidden || self.cfg.effective_auto_hide_mode().is_enabled()) {
+            self.last_near = Instant::now();
+            self.wake();
+        }
     }
 
     /// Resting screen rectangle `(plate_rect_px, monitor_rect_px, dpi)` of the Dock plate (ignoring transient hover magnification / auto-hide slide).
@@ -909,8 +948,10 @@ impl Dock {
                 self.peek(vt::DOCK_STARTUP_PEEK_GRACE_MS as f64 / 1000.0);
             } else {
                 self.reserve();
-                let _ = KillTimer(self.hwnd, TIMER_EDGE);
-                self.edge_poll_fast = false;
+                if !self.hidden {
+                    let _ = KillTimer(self.hwnd, TIMER_EDGE);
+                    self.edge_poll_fast = false;
+                }
             }
         }
         self.wake();
@@ -966,14 +1007,53 @@ impl Dock {
         self.display.at_bottom(p)
     }
 
-    /// Show the dock for a moment even when hidden: a genie aiming at it, an app asking for attention.
+    /// Show the dock for a moment even when hidden: a genie aiming at it, an app asking for attention,
+    /// or the user pressing Win / moving to the bottom edge over a fullscreen app.
     pub fn peek(&mut self, seconds: f64) {
+        if self.hidden {
+            self.reveal_fullscreen(seconds);
+            return;
+        }
         if !self.cfg.effective_auto_hide_mode().is_enabled() {
             return;
         }
         let until = Instant::now() + Duration::from_secs_f64(seconds);
         if until > self.peek_until {
             self.peek_until = until;
+        }
+        self.wake();
+    }
+
+    /// Temporarily reveals the Dock over an active fullscreen app (triggered by moving/dragging the
+    /// cursor to the bottom screen edge or pressing the Windows key).
+    pub fn reveal_fullscreen(&mut self, seconds: f64) {
+        if !self.hidden {
+            if seconds > 0.0 {
+                self.peek(seconds);
+            }
+            return;
+        }
+        let now = Instant::now();
+        let was_hidden = !self.fullscreen_revealed;
+        self.fullscreen_revealed = true;
+        self.last_near = now;
+        if seconds > 0.0 {
+            let until = now + Duration::from_secs_f64(seconds);
+            if until > self.peek_until {
+                self.peek_until = until;
+            }
+        }
+        if was_hidden {
+            self.hide = 1.0;
+            self.drawn.clear();
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            }
+            self.reassert_topmost_sync();
+            self.sync_backdrop_poll_timer();
+            self.refresh(false);
+        } else {
+            self.reassert_topmost_sync();
         }
         self.wake();
     }
@@ -1066,17 +1146,31 @@ impl Dock {
     pub fn set_fullscreen_hidden(&mut self, on: bool) {
         if self.hidden == on { return; }
         self.hidden = on;
+        self.fullscreen_revealed = false;
         self.sync_backdrop_poll_timer();
         self.drawn.clear();
         unsafe {
             let _ = ShowWindow(self.hwnd, if on { SW_HIDE } else { SW_SHOWNOACTIVATE });
-            // game mode: poll slowly until the fullscreen app goes away
-            SetTimer(self.hwnd, TIMER_REFRESH, if on { 3000 } else { 700 }, None);
+            // Keep edge polling active during fullscreen so moving/dragging cursor to the bottom edge
+            // can always summon the Dock, even when Auto-Hide is Off.
+            if on {
+                SetTimer(self.hwnd, TIMER_EDGE, vt::DOCK_EDGE_POLL_IDLE_MS, None);
+                self.edge_poll_fast = false;
+                SetTimer(self.hwnd, TIMER_REFRESH, 1500, None);
+            } else {
+                if !self.cfg.effective_auto_hide_mode().is_enabled() {
+                    let _ = KillTimer(self.hwnd, TIMER_EDGE);
+                    self.edge_poll_fast = false;
+                }
+                SetTimer(self.hwnd, TIMER_REFRESH, 700, None);
+            }
         }
         if on {
+            self.hide = 1.0;
             self.awake = false;
             self.surface = None; // its pixels are big; it comes back on the next frame
         } else {
+            self.reassert_topmost();
             self.wake();
         }
     }
@@ -1427,55 +1521,10 @@ impl Dock {
         }
         let pinned_n = next.len();
 
-        // recent apps: an unpinned app that was running and is gone joins the front of the list
-        let mut cur: HashMap<String, serde_json::Value> = HashMap::new();
-        for w in &wins {
-            if best_pinned_match(&next, w).is_some() {
-                continue;
-            }
-            let key = format!("run:{}", running_identity(w));
-            if cur.contains_key(&key) {
-                continue;
-            }
-            let rec = self.running_now.remove(&key).unwrap_or_else(|| {
-                let launch = match (&w.aumid, &w.exe) {
-                    (Some(a), _) => Some(format!("shell:AppsFolder\\{a}")),
-                    (None, Some(e)) => Some(e.clone()),
-                    _ => None,
-                };
-                serde_json::json!({
-                    "Key": key, "Launch": launch, "Exe": w.exe, "Aumid": w.aumid,
-                    "Name": shell::friendly_name(w.exe.as_deref(), w.aumid.as_deref(), &w.title),
-                })
-            });
-            cur.insert(key, rec);
-        }
-        let quit: Vec<serde_json::Value> = self.running_now.drain().map(|(_, r)| r).filter(|r| r["Launch"].is_string()).collect();
-        self.running_now = cur;
-        if self.display.primary {
-            let pinned_l: Vec<String> = self.cfg.pinned.iter().map(|p| p.to_lowercase()).collect();
-            let before = self.cfg.recent.clone();
-            for r in quit {
-                self.cfg.recent.retain(|x| x["Key"] != r["Key"]);
-                self.cfg.recent.insert(0, r);
-            }
-            self.cfg.recent.retain(|x| !x["Launch"].as_str().is_some_and(|l| pinned_l.contains(&l.to_lowercase())));
-            self.cfg.recent.truncate(3);
-            if self.cfg.recent != before {
-                self.persist();
-            }
-        }
-        if self.cfg.show_recents {
-            for r in self.cfg.recent.clone() {
-                let Some(key) = r["Key"].as_str().map(String::from) else { continue };
-                // Hybrid mode (ADR-02): do not show a currently running unpinned app as a dock `run:*` item.
-                if (self.cfg.menu_bar && self.running_now.contains_key(&key)) || next.iter().any(|i| i.key == key) {
-                    continue;
-                }
-                let mut it = old.remove(&key).unwrap_or_else(|| self.recent_item(&r));
-                it.wins.clear();
-                next.push(it);
-            }
+        // Dock never shows recent (closed) apps: layout is strictly [pinned] | [active running] | [Recycle Bin].
+        if self.display.primary && !self.cfg.recent.is_empty() {
+            self.cfg.recent.clear();
+            self.persist();
         }
 
         let mut raw_wins: Vec<RawWin> = Vec::with_capacity(if self.display.primary { wins.len() } else { 0 });
@@ -1533,9 +1582,6 @@ impl Dock {
                     exe: w.exe.clone(),
                     icon_src,
                 });
-            }
-            if self.cfg.menu_bar {
-                continue; // Hybrid mode (ADR-02): running unpinned windows live in the top bar only
             }
             if let Some(existing) = next.iter_mut().find(|i| i.key == key) {
                 existing.wins.push(w);
@@ -1606,24 +1652,16 @@ impl Dock {
                 next.push(d);
             }
         }
-        // dividers: after the pinned apps (before recent / running ones) and before Downloads + Trash
-        let tail = next.len();
+        // dividers: [pinned apps] | [active running apps] | [tail + Recycle Bin]
         next.push(trash);
-        for it in &mut next {
-            it.sep_before = false;
-        }
-        if pinned_n > 0 && pinned_n < tail {
-            next[pinned_n].sep_before = true;
-        }
-        let first_tail = next[..tail].iter().position(|i| i.batteries || i.stack).unwrap_or(tail);
-        next[first_tail].sep_before = true;
+        apply_section_dividers(&mut next, pinned_n);
 
         for it in &mut next {
             it.leaving = false;
             if initial {
                 it.presence = 1.0;
             }
-            if it.launching && (it.wins.len() > it.wins_at_launch || it.launch_started.elapsed().as_secs_f64() > 10.0) {
+            if it.launching && (it.wins.len() > it.wins_at_launch || it.launch_started.elapsed().as_secs_f64() > 6.0) {
                 it.launching = false;
             }
         }
@@ -1699,7 +1737,7 @@ impl Dock {
                 None => return, // still reading
             }
         }
-        if self.hidden {
+        if self.is_actively_hidden() {
             return;
         }
         let slot = Arc::new(Mutex::new(None));
@@ -1823,7 +1861,7 @@ impl Dock {
         let (mx, my) = self.cursor();
         if !self.dragging {
             let (dx, dy) = ((mx - self.press_pt.0).abs(), (my - self.press_pt.1).abs());
-            if self.items[from].pinned() && (dx > 8.0 || dy > 8.0) {
+            if self.items[from].pinned() && (dx > 12.0 || dy > 12.0) {
                 self.dragging = true;
             } else {
                 return;
@@ -1864,7 +1902,8 @@ impl Dock {
             return None;
         }
         let (mx, my) = self.cursor();
-        if my < 0.0 || my > self.win_h + 2.0 || self.item_at(mx) != Some(idx) {
+        let near_press = (mx - self.press_pt.0).abs() <= 12.0 && (my - self.press_pt.1).abs() <= 12.0;
+        if my < 0.0 || my > self.win_h + 2.0 || (self.item_at(mx) != Some(idx) && !near_press) {
             return None;
         }
         self.click(idx)
@@ -1874,7 +1913,7 @@ impl Dock {
         self.wake();
         let it = &mut self.items[i];
         if it.trash {
-            launch_target(TRASH);
+            let _ = launch_target(TRASH);
             return None;
         }
         if it.stack {
@@ -1891,10 +1930,17 @@ impl Dock {
         let it = &mut self.items[i];
         if !it.running() {
             let l = it.launch.clone()?;
-            launch_target(&l);
-            it.launching = true;
-            it.launch_started = Instant::now();
-            it.wins_at_launch = 0;
+            let mut launched = launch_target(&l);
+            if !launched {
+                if let Some(exe) = it.exe.as_deref().filter(|e| !eq_ic(e, &l)) {
+                    launched = launch_target(exe);
+                }
+            }
+            if launched {
+                it.launching = true;
+                it.launch_started = Instant::now();
+                it.wins_at_launch = 0;
+            }
             return None;
         }
         // the app the user was in, even if the dock itself somehow got focus
@@ -1907,7 +1953,12 @@ impl Dock {
             return Some(Act::Minimize { fg, wins: it.wins.iter().map(|w| w.hwnd).collect() });
         }
         let minimized: Vec<HWND> = it.wins.iter().map(|w| w.hwnd).filter(|&h| unsafe { IsIconic(h) }.as_bool()).collect();
-        let front = minimized.first().copied().unwrap_or(it.wins[0].hwnd);
+        if minimized.is_empty() {
+            // Already open (not minimized), just behind another window: activate directly on UI thread
+            // like the top panel does (no fake Genie restore animation, guaranteed foreground rights).
+            return Some(Act::ActivateWindow(it.wins[0].hwnd));
+        }
+        let front = minimized[0];
         Some(Act::Restore { front, minimized })
     }
 
@@ -1985,8 +2036,6 @@ impl Dock {
             ChangeIcon,
             ResetIcon,
             HideStack,
-            ForgetRecent,
-            ToggleRecents,
             ToggleStack,
             ToggleBatteries,
             HideBatteries,
@@ -2004,7 +2053,6 @@ impl Dock {
                 // the plate between icons (the divider on macOS): dock settings
                 add(Entry::item(if self.cfg.auto_hide { "Turn Hiding Off" } else { "Turn Hiding On" }), Some(Do::Hide));
                 add(Entry::Sep, None);
-                add(Entry::item("Show Recent Apps").checked(self.cfg.show_recents), Some(Do::ToggleRecents));
                 add(Entry::item("Show Downloads Stack").checked(self.cfg.downloads_stack), Some(Do::ToggleStack));
                 add(Entry::item("Show Batteries").checked(self.cfg.dock_batteries), Some(Do::ToggleBatteries));
                 add(Entry::Sep, None);
@@ -2044,9 +2092,6 @@ impl Dock {
                     if it.launch.is_some() {
                         add(Entry::item(if it.running() { "New Window" } else { "Open" }), Some(Do::Launch));
                     }
-                    if !it.pinned() && !it.running() && self.cfg.recent.iter().any(|r| r["Key"] == it.key.as_str()) {
-                        add(Entry::item("Remove from Recents"), Some(Do::ForgetRecent));
-                    }
                     if it.pinned() {
                         add(Entry::item("Remove from Dock"), Some(Do::Unpin));
                     } else if it.launch.is_some() {
@@ -2082,7 +2127,7 @@ impl Dock {
             Do::Settings => return Some(Act::OpenSettings),
             Do::Launchpad => return Some(Act::OpenLaunchpad),
             Do::WinX => return Some(Act::OpenWinX),
-            Do::OpenTrash => launch_target(TRASH),
+            Do::OpenTrash => { let _ = launch_target(TRASH); }
             Do::EmptyTrash => {
                 unsafe {
                     let _ = SHEmptyRecycleBinW(HWND::default(), PCWSTR::null(), 0);
@@ -2124,11 +2169,6 @@ impl Dock {
                     self.reload_icon(i);
                 }
             }
-            Do::ToggleRecents => {
-                self.cfg.show_recents = !self.cfg.show_recents;
-                self.persist();
-                self.refresh(false);
-            }
             Do::ToggleStack => {
                 self.cfg.downloads_stack = !self.cfg.downloads_stack;
                 self.persist();
@@ -2152,12 +2192,6 @@ impl Dock {
                 self.refresh(false);
             }
             Do::BtSettings => crate::winrust_adapter::open_settings("ms-settings:bluetooth"),
-            Do::ForgetRecent => {
-                let key = self.items[i].key.clone();
-                self.cfg.recent.retain(|r| r["Key"] != key.as_str());
-                self.persist();
-                self.refresh(false);
-            }
             Do::ResetIcon => {
                 let key = self.items[i].key.clone();
                 self.cfg.icon_overrides.remove(&key);
@@ -2169,7 +2203,7 @@ impl Dock {
     }
 
     fn sync_backdrop_poll_timer(&mut self) {
-        let want = !self.hidden
+        let want = !self.is_actively_hidden()
             && self.cfg.live_glass
             && self.backdrop.as_ref().is_some_and(|b| b.needs_poll());
         if want == self.bd_poll_on {
@@ -2189,6 +2223,7 @@ impl Dock {
     fn backdrop_tick(&mut self) {
         let (frames, layout) = std::mem::take(&mut self.bd_due);
         self.bd_last = self.clock.elapsed().as_secs_f64();
+        let actively_hidden = self.is_actively_hidden();
         let Some(b) = self.backdrop.as_mut().filter(|_| self.cfg.live_glass) else { return };
         if frames {
             b.handled(false);
@@ -2197,27 +2232,12 @@ impl Dock {
             b.handled(true);
             unsafe { SetTimer(self.hwnd, TIMER_BACKDROP_RECHECK, 400, None) };
         }
-        let ch = !self.hidden && b.update(b.region());
+        let ch = !actively_hidden && b.update(b.region());
         self.sync_backdrop_poll_timer();
         if ch {
             self.backdrop_gen += 1;
             self.wake();
         }
-    }
-
-    fn recent_item(&mut self, r: &serde_json::Value) -> Item {
-        let s = |k: &str| r[k].as_str().map(String::from);
-        let key = s("Key").unwrap_or_default();
-        let launch = s("Launch").unwrap_or_default();
-        let (name, icon) = self.icons.get(&key).cloned().unwrap_or_else(|| {
-            (s("Name").unwrap_or_default(), self.app_icon(&key, &launch, s("Exe").as_deref()))
-        });
-        self.icons.insert(key.clone(), (name.clone(), icon.clone()));
-        let mut it = Item::new(key, name, icon, 0.0);
-        it.aumid = s("Aumid");
-        it.exe = s("Exe");
-        it.launch = Some(launch);
-        it
     }
 
     /// Show a dock menu with the hover label cleared first (it would show through behind the menu).
@@ -2313,8 +2333,8 @@ impl Dock {
         let chosen = self.popup(&entries, anchor, self.dpi);
         self.wake();
         match chosen {
-            Some(c) if c == n - 1 => launch_target(&dir),
-            Some(c) if c < files.len() => launch_target(&files[c].2),
+            Some(c) if c == n - 1 => { let _ = launch_target(&dir); }
+            Some(c) if c < files.len() => { let _ = launch_target(&files[c].2); }
             _ => {}
         }
     }
@@ -2358,7 +2378,7 @@ impl Dock {
     // -------------------------------------------------------------- frame
 
     pub fn frame(&mut self) {
-        if self.hidden {
+        if self.is_actively_hidden() {
             self.awake = false;
             return;
         }
@@ -2387,17 +2407,28 @@ impl Dock {
         let kh = self.cfg.ease(dt, 13.0, self.cfg.hide_speed);
         let auto_mode = self.cfg.effective_auto_hide_mode();
         let delay_s = (self.cfg.hide_delay_ms / 1000.0).max(0.0);
-        let should_hide = match auto_mode {
-            AutoHideMode::Off => false,
-            AutoHideMode::Always => true,
-            AutoHideMode::Smart => self.foreground_occludes_dock(),
-        };
-        if auto_mode.is_enabled() {
-            if !should_hide || hovering || self.dragging || self.pressed.is_some() || self.at_bottom_edge() || crate::fan::is_open() {
+        let fullscreen_auto = self.hidden;
+        let should_hide = fullscreen_auto
+            || match auto_mode {
+                AutoHideMode::Off => false,
+                AutoHideMode::Always => true,
+                AutoHideMode::Smart => self.foreground_occludes_dock(),
+            };
+        let mut keep_shown = !should_hide;
+        if auto_mode.is_enabled() || fullscreen_auto {
+            keep_shown = !should_hide
+                || hovering
+                || self.dragging
+                || self.pressed.is_some()
+                || self.at_bottom_edge()
+                || self.menu_up
+                || self.flyout_open
+                || crate::fan::is_open();
+            if keep_shown {
                 self.last_near = now;
             }
             // linger a moment after the pointer leaves, like macOS
-            let show = !should_hide || now < self.peek_until || now_secs(now, self.last_near) < delay_s;
+            let show = keep_shown || now < self.peek_until || now_secs(now, self.last_near) < delay_s;
             self.hide = approach(self.hide, if show { 0.0 } else { 1.0 }, kh);
         } else {
             self.hide = approach(self.hide, 0.0, kh);
@@ -2511,8 +2542,17 @@ impl Dock {
         self.render(plate_top, plate_bottom);
 
         // nothing moving and the pointer is away: stop ticking until something wakes us
-        let hide_target = if should_hide && now >= self.peek_until && now_secs(now, self.last_near) >= delay_s { 1.0 } else { 0.0 };
+        let hide_target = if should_hide && !keep_shown && now >= self.peek_until && now_secs(now, self.last_near) >= delay_s { 1.0 } else { 0.0 };
         if settled && self.hide == hide_target && !hovering && self.items.iter().all(|i| !i.leaving) {
+            if self.hidden && self.fullscreen_revealed && self.hide >= 1.0 {
+                self.fullscreen_revealed = false;
+                self.drawn.clear();
+                self.surface = None;
+                self.sync_backdrop_poll_timer();
+                unsafe {
+                    let _ = ShowWindow(self.hwnd, SW_HIDE);
+                }
+            }
             self.awake = false; // sleep in GetMessage until the pointer, a timer or a launch wakes us
         }
     }
@@ -2644,6 +2684,7 @@ impl Dock {
         let mut only_backdrop = self.over.is_some() && key.len() == self.drawn.len() && key[..key.len() - 1] == self.drawn[..key.len() - 1];
         self.drawn = key;
         let edge_hovered = self.edge_poll_fast || self.at_bottom_edge();
+        let actively_hidden = self.is_actively_hidden();
         let Some(surface) = self.surface.as_mut() else { return };
         let mut pm = surface.pixmap();
         pm.fill(Color::TRANSPARENT);
@@ -2714,7 +2755,7 @@ impl Dock {
                     }
                     let mut comp = self.wall_strip.as_ref()?.2.clone();
                     if let Some(b) = self.backdrop.as_mut().filter(|_| use_live_backdrop) {
-                        if self.hidden {
+                        if actively_hidden {
                             b.clear();
                         } else {
                             if region != b.region() {
@@ -3022,7 +3063,7 @@ impl Dock {
 
         // Auto-hide bottom edge handle (96×2 DIP, r=1 DIP, bottom=2 DIP, 1.0 DIP halo, M-D3a/b).
         // Drawn in un-slid window coordinates so it stays anchored at the bottom monitor edge while hidden.
-        if self.cfg.effective_auto_hide_mode().is_enabled() && self.hide > 0.75 {
+        if !self.hidden && self.cfg.effective_auto_hide_mode().is_enabled() && self.hide > 0.75 {
             let ha = ((self.hide - 0.75) / 0.25).clamp(0.0, 1.0);
             let hw = vt::DOCK_EDGE_HANDLE_W_DIP;
             let hh = vt::DOCK_EDGE_HANDLE_H_DIP;
@@ -3109,7 +3150,7 @@ impl Dock {
                 if self.display.primary && self.cfg.hide_taskbar {
                     taskbar::keep_hidden();
                 }
-                if !self.hidden {
+                if !self.is_actively_hidden() {
                     crate::ensure_no_activate(self.hwnd);
                     self.refresh(false);
                     // safety net for window changes no event told us about
@@ -3117,7 +3158,7 @@ impl Dock {
                 }
             }
             DockEv::ShellWindowChanged => {
-                if !self.hidden {
+                if !self.is_actively_hidden() {
                     self.refresh(false);
                 }
             }
@@ -3150,7 +3191,7 @@ impl Dock {
                 }
             }
             DockEv::Edge => {
-                if !self.hidden {
+                if self.hidden || self.cfg.effective_auto_hide_mode().is_enabled() {
                     let mut pt = POINT::default();
                     unsafe {
                         let _ = GetCursorPos(&mut pt);
@@ -3162,16 +3203,26 @@ impl Dock {
                         unsafe {
                             SetTimer(self.hwnd, TIMER_EDGE, ms, None);
                         }
-                        if self.hide > 0.75 {
+                        if !self.is_actively_hidden() && self.hide > 0.75 {
                             self.wake();
                         }
                     }
-                    let smart_clear = matches!(self.cfg.effective_auto_hide_mode(), AutoHideMode::Smart)
-                        && !self.foreground_occludes_dock();
-                    if (self.hide > 0.0 && (self.display.at_bottom(pt) || smart_clear))
-                        || (self.hide < 1.0 && !self.awake)
-                    {
-                        self.wake();
+                    if self.hidden && !self.fullscreen_revealed {
+                        if self.display.at_bottom(pt) {
+                            self.reveal_fullscreen(0.8);
+                        }
+                    } else {
+                        if self.hidden && self.display.at_bottom(pt) && self.hide > 0.0 {
+                            self.reassert_topmost();
+                        }
+                        let smart_clear = !self.hidden
+                            && matches!(self.cfg.effective_auto_hide_mode(), AutoHideMode::Smart)
+                            && !self.foreground_occludes_dock();
+                        if (self.hide > 0.0 && (self.display.at_bottom(pt) || smart_clear))
+                            || (self.hide < 1.0 && !self.awake)
+                        {
+                            self.wake();
+                        }
                     }
                 }
             }
@@ -3193,7 +3244,7 @@ impl Dock {
             }
             DockEv::WallpaperCheck => {
                 // a render of the desktop takes ~40 ms: not while the dock is animating, or hidden
-                if !self.hidden && !self.awake && self.reload_frost_if_changed() {
+                if !self.is_actively_hidden() && !self.awake && self.reload_frost_if_changed() {
                     // the desktop changed without a word (slideshow, Spotlight): tell the menu bar and widgets,
                     // and the other docks, as Windows would have
                     tell_wallpaper_changed(self.hwnd);
@@ -3215,10 +3266,11 @@ impl Dock {
                 }
             }
             DockEv::BackdropRecheck => {
+                let actively_hidden = self.is_actively_hidden();
                 let changed = self
                     .backdrop
                     .as_mut()
-                    .filter(|_| self.cfg.live_glass && !self.hidden)
+                    .filter(|_| self.cfg.live_glass && !actively_hidden)
                     .is_some_and(|b| b.update(b.region()));
                 self.sync_backdrop_poll_timer();
                 if changed {
@@ -3227,7 +3279,7 @@ impl Dock {
                 }
             }
             DockEv::BackdropPoll => {
-                if !self.hidden && self.cfg.live_glass {
+                if !self.is_actively_hidden() && self.cfg.live_glass {
                     if let Some(b) = self.backdrop.as_mut() {
                         b.poll();
                     }
@@ -3238,11 +3290,12 @@ impl Dock {
                 self.backdrop_tick();
             }
             DockEv::BackdropReady => {
+                let actively_hidden = self.is_actively_hidden();
                 let changed = self
                     .backdrop
                     .as_mut()
                     .filter(|_| self.cfg.live_glass)
-                    .is_some_and(|b| b.take() && !self.hidden);
+                    .is_some_and(|b| b.take() && !actively_hidden);
                 self.sync_backdrop_poll_timer();
                 if changed {
                     self.backdrop_gen += 1;
@@ -3536,6 +3589,60 @@ mod item_identity_tests {
     fn launcher_fallback_still_matches_squirrel_apps() {
         assert!(launcher_of(r"C:\\App\\Update.exe", r"C:\\App\\app-1.2.3\\App.exe"));
         assert!(!launcher_of(r"C:\\App\\Update.exe", r"C:\\Other\\App.exe"));
+    }
+
+    #[test]
+    fn dock_dividers_separate_pinned_active_and_recycle_bin() {
+        use super::apply_section_dividers;
+        let trash = || {
+            let mut t = Item::new("trash".into(), "Recycle Bin".into(), None, 1.0);
+            t.trash = true;
+            t
+        };
+        let sep_flags = |items: &[Item]| items.iter().map(|i| i.sep_before).collect::<Vec<_>>();
+
+        // [pinned, pinned] | [active, active] | [trash]
+        let mut both = vec![
+            item("pin:a", None, None),
+            item("pin:b", None, None),
+            item("run:x", None, None),
+            item("run:y", None, None),
+            trash(),
+        ];
+        apply_section_dividers(&mut both, 2);
+        assert_eq!(sep_flags(&both), vec![false, false, true, false, true]);
+
+        // [pinned, pinned] | [trash] (no active apps -> single divider, no double divider)
+        let mut pinned_only = vec![item("pin:a", None, None), item("pin:b", None, None), trash()];
+        apply_section_dividers(&mut pinned_only, 2);
+        assert_eq!(sep_flags(&pinned_only), vec![false, false, true]);
+
+        // [active] | [trash] (no pinned apps)
+        let mut active_only = vec![item("run:x", None, None), trash()];
+        apply_section_dividers(&mut active_only, 0);
+        assert_eq!(sep_flags(&active_only), vec![false, true]);
+
+        // [trash] alone (no leading divider)
+        let mut trash_only = vec![trash()];
+        apply_section_dividers(&mut trash_only, 0);
+        assert_eq!(sep_flags(&trash_only), vec![false]);
+    }
+}
+
+/// Places dock dividers for `[pinned apps] | [active running apps] | [tail widgets / Recycle Bin]`,
+/// avoiding double dividers when the active section is empty or leading dividers when nothing precedes Recycle Bin.
+fn apply_section_dividers(items: &mut [Item], pinned_n: usize) {
+    for it in items.iter_mut() {
+        it.sep_before = false;
+    }
+    let Some(first_tail) = items.iter().position(|i| i.batteries || i.stack || i.trash) else {
+        return;
+    };
+    if pinned_n > 0 && pinned_n < first_tail {
+        items[pinned_n].sep_before = true;
+    }
+    if first_tail > 0 {
+        items[first_tail].sep_before = true;
     }
 }
 

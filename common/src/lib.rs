@@ -88,7 +88,9 @@ pub fn is_shell_replacement_active(
 pub fn shell_replacement_installed() -> bool {
     let shell_marker = reg::get_dword(r"HKLM\SOFTWARE\plugin-launcher\arke", "Shell");
     let rx_snapshot = reg::exists(r"HKLM\SOFTWARE\plugin-launcher\rust-explorer", Some("AutoRestartShell"))
-        || reg::exists(r"HKLM\SOFTWARE\plugin-launcher\rust-explorer", Some("AutoRestartShellAbsent"));
+        || reg::exists(r"HKLM\SOFTWARE\plugin-launcher\rust-explorer", Some("AutoRestartShellAbsent"))
+        || reg::exists(r"HKLM\SOFTWARE\plugin-launcher\rust-explorer", Some("WinlogonShell"))
+        || reg::exists(r"HKLM\SOFTWARE\plugin-launcher\rust-explorer", Some("WinlogonShellAbsent"));
     is_shell_replacement_active(shell_marker, desktop_host().is_some(), rx_snapshot)
 }
 

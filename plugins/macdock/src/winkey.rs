@@ -26,6 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 pub const HOTKEY_WIN_SPOTLIGHT: usize = 2;
 pub const HOTKEY_WIN_LAUNCHPAD: usize = 3;
 pub const HOTKEY_WIN_X: usize = 4;
+pub const HOTKEY_WIN_R: usize = 5;
 const TIMER_REFRESH_HOOK: usize = 1;
 
 static ON: AtomicBool = AtomicBool::new(false);
@@ -49,6 +50,8 @@ static COMBO: AtomicBool = AtomicBool::new(false);
 static EXTRA_MODS: AtomicU32 = AtomicU32::new(0);
 /// Guards `Win + X` key-repeat and swallows the matching `X` keyup cleanly.
 static WIN_X_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Guards `Win + R` key-repeat and swallows the matching `R` keyup cleanly.
+static WIN_R_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static CURRENT_HOOK: Cell<HHOOK> = const { Cell::new(HHOOK(std::ptr::null_mut())) };
@@ -68,6 +71,7 @@ pub fn set_paused(on: bool) {
         COMBO.store(false, Ordering::Relaxed);
         EXTRA_MODS.store(0, Ordering::Relaxed);
         WIN_X_ACTIVE.store(false, Ordering::Relaxed);
+        WIN_R_ACTIVE.store(false, Ordering::Relaxed);
     }
 }
 
@@ -78,6 +82,7 @@ pub fn stop() {
     COMBO.store(false, Ordering::Release);
     EXTRA_MODS.store(0, Ordering::Release);
     WIN_X_ACTIVE.store(false, Ordering::Release);
+    WIN_R_ACTIVE.store(false, Ordering::Release);
     let h = HOOK_HWND.swap(0, Ordering::AcqRel);
     if h != 0 {
         unsafe {
@@ -193,6 +198,7 @@ unsafe extern "system" fn helper_wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     COMBO.store(false, Ordering::Relaxed);
                     EXTRA_MODS.store(0, Ordering::Relaxed);
                     WIN_X_ACTIVE.store(false, Ordering::Relaxed);
+                    WIN_R_ACTIVE.store(false, Ordering::Relaxed);
                     HELD_TICKS.with(|t| t.set(0));
                 }
             } else {
@@ -271,17 +277,28 @@ fn update_extra_mods(vk: u16, down: bool) -> u32 {
 /// Evaluates `Win + X` interception before `step()`:
 /// Returns `(swallow_event, fire_win_x_now)`.
 fn check_win_x_chord(vk: u16, down: bool) -> (bool, bool) {
-    if vk != b'X' as u16 {
+    check_win_letter_chord(vk, down, b'X' as u16, &WIN_X_ACTIVE)
+}
+
+/// Evaluates `Win + R` interception before `step()` so the Windows Run dialog works
+/// even when `explorer.exe` is permanently disabled as shell (`rs-shell.exe`).
+/// Returns `(swallow_event, fire_win_r_now)`.
+fn check_win_r_chord(vk: u16, down: bool) -> (bool, bool) {
+    check_win_letter_chord(vk, down, b'R' as u16, &WIN_R_ACTIVE)
+}
+
+fn check_win_letter_chord(vk: u16, down: bool, target_vk: u16, active: &AtomicBool) -> (bool, bool) {
+    if vk != target_vk {
         return (false, false);
     }
     if down {
         if HELD.load(Ordering::Relaxed) && EXTRA_MODS.load(Ordering::Relaxed) == 0 {
             COMBO.store(true, Ordering::Relaxed);
-            let first = !WIN_X_ACTIVE.swap(true, Ordering::Relaxed);
+            let first = !active.swap(true, Ordering::Relaxed);
             return (true, first);
         }
         (false, false)
-    } else if WIN_X_ACTIVE.swap(false, Ordering::Relaxed) {
+    } else if active.swap(false, Ordering::Relaxed) {
         (true, false)
     } else {
         (false, false)
@@ -357,6 +374,14 @@ unsafe extern "system" fn kb_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT 
         }
         return LRESULT(1);
     }
+    let (swallow_win_r, fire_win_r) = check_win_r_chord(vk, down);
+    if swallow_win_r {
+        if fire_win_r {
+            tap_e8();
+            post_hotkey_id(HOTKEY_WIN_R);
+        }
+        return LRESULT(1);
+    }
     let win = vk == VK_LWIN.0 || vk == VK_RWIN.0;
     if step(win, down) {
         let sent = win_release(vk);
@@ -397,5 +422,22 @@ mod tests {
         assert_eq!(check_win_x_chord(b'X' as u16, true), (true, false)); // repeat
         assert_eq!(check_win_x_chord(b'X' as u16, false), (true, false)); // X up
         assert!(!step(true, false)); // Win up must NOT open Apps
+
+        // Win + R fires once, swallows repeats + keyup, cancels lone-Win release, and ignores Ctrl+Win+R.
+        EXTRA_MODS.store(0, Ordering::Relaxed);
+        WIN_R_ACTIVE.store(false, Ordering::Relaxed);
+        assert!(!step(true, true)); // Win down
+        assert_eq!(check_win_r_chord(b'R' as u16, true), (true, true));
+        assert_eq!(check_win_r_chord(b'R' as u16, true), (true, false)); // repeat
+        assert_eq!(check_win_r_chord(b'R' as u16, false), (true, false)); // R up
+        assert!(!step(true, false)); // Win up must NOT open Apps
+
+        assert!(!step(true, true));
+        update_extra_mods(VK_LCONTROL.0, true);
+        assert!(!step(false, true));
+        assert_eq!(check_win_r_chord(b'R' as u16, true), (false, false));
+        assert!(!step(false, true));
+        update_extra_mods(VK_LCONTROL.0, false);
+        assert!(!step(true, false));
     }
 }

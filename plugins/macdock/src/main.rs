@@ -223,6 +223,8 @@ pub enum Ev {
     Launchpad,
     /// `Win + X` -> open/toggle Dock-aligned Quick Link power-user menu
     WinX,
+    /// `Win + R` -> open native Windows Run dialog (`shell32.dll!RunFileDlg`, de-elevated)
+    RunDialog,
     /// Broadcast `WinRustStyleChanged` from winrust-common
     WinRustStyleChanged,
     /// Coalesced worker notification forwarded by MenuBar (`WM_APP + 50`)
@@ -253,6 +255,7 @@ fn ev_kind(e: &Ev) -> u32 {
         Ev::MinimizeEnd(_) => 13,
         Ev::Launchpad => 14,
         Ev::WinX => 15,
+        Ev::RunDialog => 16,
     }
 }
 
@@ -451,6 +454,7 @@ impl App {
             Act::OpenLaunchpad => self.open_launchpad(),
             Act::OpenWinX => self.open_winx(),
             Act::Fullscreen => self.update_fullscreen(),
+            Act::ActivateWindow(h) => shell::activate(h),
             Act::Minimize { fg, wins } => {
                 let anchor = self.resolve_genie_anchor(fg, Some(source));
                 match self.genie.as_mut() {
@@ -472,18 +476,25 @@ impl App {
     }
 
     fn update_fullscreen(&mut self) {
+        // While our own flyout/Apps menu or Settings window has foreground over a fullscreen app,
+        // preserve the fullscreen state so we don't shrink the work area or flash the top bar behind it.
+        if (self.fly.is_some() || self.win.is_some()) && foreground_is_own_process() {
+            return;
+        }
         let full_rect = foreground_fullscreen_rect();
         for d in &mut self.secondary {
-            d.set_fullscreen_hidden(full_rect == Some(d.display.rect));
+            d.set_fullscreen_hidden(full_rect.is_some_and(|r| rect_covers_monitor(r, d.display.rect)));
         }
-        let on = full_rect == Some(self.dock.display.rect);
+        let on = full_rect.is_some_and(|r| rect_covers_monitor(r, self.dock.display.rect));
+        // Only pause the Windows-key hook for Remote Desktop / VM console sessions so the Win key
+        // always summons the Dock + Apps menu over normal fullscreen apps and games.
+        winkey::set_paused(on && foreground_is_remote_session());
         if on != self.fullscreen {
             self.fullscreen = on;
             self.dock.set_fullscreen_hidden(on);
             if let Some(g) = self.genie.as_mut() {
                 g.pause(on); // game mode: nothing of ours in the input path
             }
-            winkey::set_paused(on);
             switcher::set_paused(on);
             ai_usage::set_paused(on);
             widgets::pause(on);
@@ -536,6 +547,7 @@ impl App {
         if let Some(mut f) = self.fly.take() {
             f.close();
         }
+        self.dock.set_flyout_open(false);
         if let Some(b) = self.bar.as_mut() {
             b.set_open_extra(None);
         }
@@ -593,18 +605,28 @@ impl App {
             menubar::Extra::Calendar => unreachable!("redirected to Dynamic Island Calendar tab above"),
             menubar::Extra::Settings => return self.open_settings(),
             menubar::Extra::Launchpad => {
-                if self.dock.auto_hide() && self.dock.config().launchpad_style != "classic" {
-                    self.dock.peek(1.8);
+                let reveal = self.dock.is_fullscreen_hidden()
+                    || (self.dock.auto_hide() && self.dock.config().launchpad_style != "classic");
+                if reveal {
+                    self.dock.peek(2.2);
+                    self.dock.set_flyout_open(true);
                 }
                 self.all_apps()
             }
             menubar::Extra::WinX => {
-                if self.dock.auto_hide() {
-                    self.dock.peek(1.8);
+                if self.dock.is_fullscreen_hidden() || self.dock.auto_hide() {
+                    self.dock.peek(2.2);
+                    self.dock.set_flyout_open(true);
                 }
                 self.winx_content()
             }
-            menubar::Extra::Spotlight => Box::new(spotlight::Spotlight::new(!self.dock.config().reduce_motion)),
+            menubar::Extra::Spotlight => {
+                if self.dock.is_fullscreen_hidden() {
+                    self.dock.peek(2.2);
+                    self.dock.set_flyout_open(true);
+                }
+                Box::new(spotlight::Spotlight::new(!self.dock.config().reduce_motion))
+            }
         };
         let Some(b) = self.bar.as_mut() else { return };
         hang::breadcrumb(6);
@@ -669,6 +691,10 @@ impl App {
             return;
         }
         self.close_island(false);
+        if self.dock.is_fullscreen_hidden() {
+            self.dock.peek(2.2);
+            self.dock.set_flyout_open(true);
+        }
         let content = Box::new(spotlight::Spotlight::new(!self.dock.config().reduce_motion));
         self.fly = Some(flyout::Flyout::open(menubar::Extra::Spotlight, content, flyout::AnchorAlign::ScreenCentered, (80.0 * self.dock.dpi) as i32, self.dock.dpi));
     }
@@ -684,8 +710,11 @@ impl App {
             return;
         }
         self.close_island(false);
-        if self.dock.auto_hide() && self.dock.config().launchpad_style != "classic" {
-            self.dock.peek(1.8);
+        if self.dock.is_fullscreen_hidden()
+            || (self.dock.auto_hide() && self.dock.config().launchpad_style != "classic")
+        {
+            self.dock.peek(2.2);
+            self.dock.set_flyout_open(true);
         }
         let dpi = self.dock.dpi;
         let content = self.all_apps();
@@ -704,8 +733,9 @@ impl App {
             return;
         }
         self.close_island(false);
-        if self.dock.auto_hide() {
-            self.dock.peek(1.8);
+        if self.dock.is_fullscreen_hidden() || self.dock.auto_hide() {
+            self.dock.peek(2.2);
+            self.dock.set_flyout_open(true);
         }
         let dpi = self.dock.dpi;
         let content = self.winx_content();
@@ -991,20 +1021,28 @@ impl App {
                 if let Some(a) = action { return self.act(a, source); }
             }
             Ev::Foreground(h) => {
-                for d in &mut self.secondary { d.on_foreground(HWND(h as *mut _)); }
-                self.keep_over_desktop(HWND(h as *mut _));
-                self.dock.on_foreground(HWND(h as *mut _));
+                let fg_hwnd = HWND(h as *mut _);
+                for d in &mut self.secondary { d.on_foreground(fg_hwnd); }
+                self.keep_over_desktop(fg_hwnd);
+                self.dock.on_foreground(fg_hwnd);
                 if let Some(b) = self.bar.as_mut() {
-                    b.on_foreground(HWND(h as *mut _));
+                    b.on_foreground(fg_hwnd);
+                }
+                if shell::window_pid(fg_hwnd) != std::process::id() {
+                    self.update_fullscreen();
                 }
                 self.push_running_snapshot();
                 if let Some(g) = self.genie.as_mut() {
-                    g.on_foreground_or_moved(HWND(h as *mut _));
+                    g.on_foreground_or_moved(fg_hwnd);
                 }
             }
             Ev::MoveSizeEnd(h) => {
+                let hwnd = HWND(h as *mut _);
+                if shell::window_pid(hwnd) != std::process::id() {
+                    self.update_fullscreen();
+                }
                 if let Some(g) = self.genie.as_mut() {
-                    g.on_foreground_or_moved(HWND(h as *mut _));
+                    g.on_foreground_or_moved(hwnd);
                 }
             }
             Ev::MinimizeStart(h) => {
@@ -1083,6 +1121,10 @@ impl App {
             Ev::Spotlight => self.open_spotlight(),
             Ev::Launchpad => self.open_launchpad(),
             Ev::WinX => self.open_winx(),
+            Ev::RunDialog => {
+                self.close_flyout();
+                let _ = winrust_adapter::open_run_dialog();
+            }
             Ev::WinRustStyleChanged => {
                 winrust_common::style::reload();
                 let old = self.dock.config().clone();
@@ -1337,6 +1379,59 @@ fn desktop_raised() -> bool {
     }
 }
 
+fn foreground_is_own_process() -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        !fg.0.is_null() && shell::window_pid(fg) == std::process::id()
+    }
+}
+
+fn is_remote_session_client(exe_name: Option<&str>, class_name: &str) -> bool {
+    if matches!(class_name, "TscShellContainerClass" | "RAIL_WINDOW") {
+        return true;
+    }
+    const REMOTE_EXES: [&str; 7] = [
+        "mstsc.exe",
+        "msrdc.exe",
+        "vmconnect.exe",
+        "vmware.exe",
+        "vmware-vmx.exe",
+        "VirtualBoxVM.exe",
+        "vncviewer.exe",
+    ];
+    exe_name.is_some_and(|n| REMOTE_EXES.iter().any(|r| shell::eq_ic(r, n)))
+}
+
+fn foreground_is_remote_session() -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return false;
+        }
+        let mut cls = [0u16; 64];
+        let n = GetClassNameW(fg, &mut cls) as usize;
+        let cls = String::from_utf16_lossy(&cls[..n]);
+        let exe = shell::exe_name(shell::window_pid(fg));
+        is_remote_session_client(exe.as_deref(), &cls)
+    }
+}
+
+/// Returns `true` when a captionless foreground window covers the entire monitor `mon`
+/// (tolerating borderless fullscreen overshoot like `1920x1082` or `-8..+8`, and up to 2 px inset,
+/// while rejecting work-area-bounded maximized windows whose top sits below the top bar).
+fn rect_covers_monitor(win: RECT, mon: RECT) -> bool {
+    let mw = mon.right - mon.left;
+    let mh = mon.bottom - mon.top;
+    if mw <= 0 || mh <= 0 {
+        return false;
+    }
+    const TOL: i32 = 2;
+    win.left <= mon.left + TOL
+        && win.top <= mon.top + TOL
+        && win.right >= mon.right - TOL
+        && win.bottom >= mon.bottom - TOL
+}
+
 fn foreground_fullscreen_rect() -> Option<RECT> {
     unsafe {
         let fg = GetForegroundWindow();
@@ -1384,6 +1479,10 @@ fn main() {
     match cli {
         winrust_adapter::CliAction::Version => {
             println!("{} ({})", winrust_adapter::VERSION_BANNER, winrust_adapter::UPSTREAM_COMMIT);
+            return;
+        }
+        winrust_adapter::CliAction::RunDialog => {
+            winrust_adapter::run_native_run_dialog();
             return;
         }
         winrust_adapter::CliAction::Restore => {
@@ -1544,6 +1643,7 @@ Copy topbar.exe to a normal folder (for example %ProgramFiles%\\topbar) and star
     winkey::bind_target(app.dock.hwnd);
     winkey::set(app.dock.config().win_spotlight);
     launchpad::refresh();
+    launchpad::start_watcher();
     if winrust_adapter::is_upstream_updater_enabled() {
         update::cleanup();
         if app.dock.config().update_check {
@@ -1600,6 +1700,7 @@ Copy topbar.exe to a normal folder (for example %ProgramFiles%\\topbar) and star
                         match msg.wParam.0 {
                             winkey::HOTKEY_WIN_LAUNCHPAD => push(Ev::Launchpad),
                             winkey::HOTKEY_WIN_X => push(Ev::WinX),
+                            winkey::HOTKEY_WIN_R => push(Ev::RunDialog),
                             _ => push(Ev::Spotlight),
                         }
                     }
@@ -1624,6 +1725,7 @@ Copy topbar.exe to a normal folder (for example %ProgramFiles%\\topbar) and star
                     match msg.wParam.0 {
                         winkey::HOTKEY_WIN_LAUNCHPAD => push(Ev::Launchpad),
                         winkey::HOTKEY_WIN_X => push(Ev::WinX),
+                        winkey::HOTKEY_WIN_R => push(Ev::RunDialog),
                         _ => push(Ev::Spotlight),
                     }
                 }
@@ -1735,5 +1837,46 @@ Copy topbar.exe to a normal folder (for example %ProgramFiles%\\topbar) and star
     unsafe {
         use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
         let _ = TerminateProcess(GetCurrentProcess(), 0);
+    }
+}
+
+#[cfg(test)]
+mod fullscreen_tests {
+    use super::{is_remote_session_client, rect_covers_monitor};
+    use windows::Win32::Foundation::RECT;
+
+    #[test]
+    fn remote_session_detection_only_pauses_winkey_for_rdp_and_vms() {
+        assert!(is_remote_session_client(Some("mstsc.exe"), "MainWindow"));
+        assert!(is_remote_session_client(Some("MSRDC.EXE"), "MainWindow"));
+        assert!(is_remote_session_client(Some("VirtualBoxVM.exe"), "Qt5QWindowIcon"));
+        assert!(is_remote_session_client(Some("vmware.exe"), "VMUIFrame"));
+        assert!(is_remote_session_client(None, "TscShellContainerClass"));
+        // Normal fullscreen apps & games keep Win key active so the Dock/Apps menu can always be summoned.
+        assert!(!is_remote_session_client(Some("brave.exe"), "Chrome_WidgetWin_1"));
+        assert!(!is_remote_session_client(Some("vlc.exe"), "Qt5QWindowIcon"));
+        assert!(!is_remote_session_client(Some("Code.exe"), "Chrome_WidgetWin_1"));
+        assert!(!is_remote_session_client(Some("game.exe"), "UnrealWindow"));
+    }
+
+    #[test]
+    fn rect_covers_monitor_handles_overshoot_and_rejects_maximized_workarea() {
+        let mon = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        // Exact fullscreen
+        assert!(rect_covers_monitor(RECT { left: 0, top: 0, right: 1920, bottom: 1080 }, mon));
+        // Borderless fullscreen game overshoot (e.g. Defilade 1920x1082 or Unreal/Electron -8..+8)
+        assert!(rect_covers_monitor(RECT { left: 0, top: 0, right: 1920, bottom: 1082 }, mon));
+        assert!(rect_covers_monitor(RECT { left: -8, top: -8, right: 1928, bottom: 1088 }, mon));
+        // 1px inset borderless
+        assert!(rect_covers_monitor(RECT { left: 0, top: 0, right: 1920, bottom: 1079 }, mon));
+        // Maximized windows below the 32px top bar must NOT trigger fullscreen
+        assert!(!rect_covers_monitor(RECT { left: -8, top: 24, right: 1928, bottom: 1088 }, mon));
+        assert!(!rect_covers_monitor(RECT { left: 0, top: 32, right: 1920, bottom: 1080 }, mon));
+        // Partial window
+        assert!(!rect_covers_monitor(RECT { left: 0, top: 0, right: 1200, bottom: 964 }, mon));
+        // Secondary monitor with negative coordinates
+        let sec = RECT { left: -1920, top: 0, right: 0, bottom: 1080 };
+        assert!(rect_covers_monitor(RECT { left: -1920, top: 0, right: 0, bottom: 1082 }, sec));
+        assert!(!rect_covers_monitor(RECT { left: 0, top: 0, right: 1920, bottom: 1082 }, sec));
     }
 }

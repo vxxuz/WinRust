@@ -11,12 +11,55 @@
 // shortcuts: Win+D only minimizes ordinary top-level windows (no per-monitor / virtual-desktop logic),
 // Run/Startup entries are started through `cmd /c start` (no RunOnce, no startup-delay rules, no disabled-list in
 // StartupApproved), topbar's "open" still shells out to explorer.exe for /select; upgrade when those matter.
-use std::{os::windows::process::CommandExt, path::PathBuf, process::Command, ptr, thread, time::{Duration, Instant}};
-use windows_sys::{core::BOOL, Win32::{Foundation::{HWND, LPARAM, RECT}, UI::{Input::KeyboardAndMouse::{MOD_NOREPEAT, MOD_WIN, RegisterHotKey}, WindowsAndMessaging::*}}};
+use std::{
+    os::windows::process::CommandExt,
+    path::PathBuf,
+    process::Command,
+    ptr,
+    sync::{OnceLock, atomic::{AtomicBool, Ordering::Relaxed}},
+    thread,
+    time::{Duration, Instant},
+};
+use windows_sys::{
+    core::BOOL,
+    Win32::{
+        Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, RECT},
+        System::Threading::CreateMutexW,
+        UI::{Input::KeyboardAndMouse::{MOD_NOREPEAT, MOD_WIN, RegisterHotKey}, WindowsAndMessaging::*},
+    },
+};
 use winrust_common::reg;
 
 const WINLOGON: &str = r"HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
 const NO_WINDOW: u32 = 0x0800_0000;
+const SINGLE_MUTEX: &str = "Local\\rs-shell-single";
+
+static BLOCK_FILE_EXPLORER: AtomicBool = AtomicBool::new(false);
+
+struct SingleInstanceGuard(HANDLE);
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
+/// Ensures only one `rs-shell` instance runs per user session (prevents `Winlogon\Shell` and the `rs-overlay`
+/// Scheduled Task from racing or running side by side at logon).
+fn acquire_single_instance() -> Option<SingleInstanceGuard> {
+    unsafe {
+        let h = CreateMutexW(ptr::null(), 0, wide(SINGLE_MUTEX).as_ptr());
+        if h.is_null() {
+            return None;
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            CloseHandle(h);
+            return None;
+        }
+        Some(SingleInstanceGuard(h))
+    }
+}
 
 /// A Command with null std handles. After FreeConsole() the shell has no valid ones, and spawn() inheriting
 /// them fails with "The handle is invalid" (this broke every start the first time).
@@ -92,8 +135,11 @@ fn autostart() -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     v.retain(|c| seen.insert(c.to_lowercase()));
     v.retain(|c| !c.to_lowercase().contains("rs-shell")); // never start ourselves twice
-    // topbar's own helper (reshell) is started from our folder below, not from the Run entry that points into Program Files
-    v.retain(|c| !c.to_lowercase().contains(r"\topbar\"));
+    // topbar's own helper (reshell) and rs-desktop are started directly by the shell below
+    v.retain(|c| {
+        let low = c.to_lowercase();
+        !low.contains(r"\topbar\") && !low.contains("reshell.exe") && !low.contains("rs-desktop.exe")
+    });
     // a Run entry whose exe is gone is skipped silently by explorer; `cmd /c start` would pop an error dialog (Rave did)
     v.retain(|c| exe_path(c).is_none_or(|p| std::path::Path::new(&p).exists()));
     v
@@ -111,6 +157,166 @@ fn find_exe(name: &str) -> PathBuf {
 }
 
 fn bar_up() -> bool { unsafe { !FindWindowW(wide("topbar").as_ptr(), std::ptr::null()).is_null() } }
+
+/// Whether stray Windows File Explorer windows (`CabinetWClass` / `ExploreWClass`) should be permanently blocked
+/// while `ReplaceExplorer=1`. Defaults to `true` unless `HKCU\Software\rs-shell\BlockFileExplorer = 0`.
+fn block_file_explorer_on() -> bool {
+    winrust_common::reg::get_dword(r"HKCU\Software\rs-shell", "BlockFileExplorer").unwrap_or(1) != 0
+}
+
+fn is_file_explorer_class(class_name: &str) -> bool {
+    class_name.eq_ignore_ascii_case("CabinetWClass") || class_name.eq_ignore_ascii_case("ExploreWClass")
+}
+
+/// Loads the OS-localized "Control Panel" display name from `shell32.dll` resource 4161 once.
+fn localized_control_panel_name() -> &'static str {
+    static NAME: OnceLock<String> = OnceLock::new();
+    NAME.get_or_init(|| {
+        use windows_sys::Win32::{
+            Foundation::FreeLibrary,
+            System::LibraryLoader::{LOAD_LIBRARY_AS_DATAFILE, LoadLibraryExW},
+        };
+        unsafe {
+            let hmod = LoadLibraryExW(wide("shell32.dll").as_ptr(), ptr::null_mut(), LOAD_LIBRARY_AS_DATAFILE);
+            if !hmod.is_null() {
+                let mut buf = [0u16; 128];
+                let len = LoadStringW(hmod, 4161, buf.as_mut_ptr(), buf.len() as i32);
+                FreeLibrary(hmod);
+                if len > 0 {
+                    let s = String::from_utf16_lossy(&buf[..len as usize]).trim().to_string();
+                    if !s.is_empty() {
+                        return s;
+                    }
+                }
+            }
+        }
+        "Control Panel".to_string()
+    })
+}
+
+fn is_control_panel_text(text: &str, localized_cp: &str) -> bool {
+    let low = text.to_lowercase();
+    if low.contains("control panel") || low.contains("{26ee0668-a00a-44d7-9371-beb064c98683}") {
+        return true;
+    }
+    let cp = localized_cp.trim().to_lowercase();
+    !cp.is_empty() && low.contains(&cp)
+}
+
+fn is_control_panel_cmdline(cmdline: &str) -> bool {
+    let low = cmdline.to_ascii_lowercase();
+    low.contains("{26ee0668-a00a-44d7-9371-beb064c98683}")
+        || low.contains("control.exe")
+        || low.contains(".cpl")
+        || low.contains("shell:controlpanelfolder")
+}
+
+fn should_block_explorer_window(
+    block_enabled: bool,
+    bar_running: bool,
+    class_name: &str,
+    exe_name: Option<&str>,
+    is_control_panel: bool,
+) -> bool {
+    block_enabled
+        && bar_running
+        && is_file_explorer_class(class_name)
+        && exe_name.is_some_and(|n| n.eq_ignore_ascii_case("explorer.exe"))
+        && !is_control_panel
+}
+
+unsafe fn window_class_name(h: HWND) -> String {
+    let mut buf = [0u16; 128];
+    let n = unsafe { GetClassNameW(h, buf.as_mut_ptr(), buf.len() as i32) };
+    if n <= 0 { String::new() } else { String::from_utf16_lossy(&buf[..n as usize]) }
+}
+
+unsafe fn window_text(h: HWND) -> String {
+    let mut buf = [0u16; 256];
+    let n = unsafe { GetWindowTextW(h, buf.as_mut_ptr(), buf.len() as i32) };
+    if n <= 0 { String::new() } else { String::from_utf16_lossy(&buf[..n as usize]) }
+}
+
+/// Distinguishes a Control Panel frame (which also uses `CabinetWClass` inside `explorer.exe`) from a File Explorer
+/// window by checking process command line, top-level title, and breadcrumb/tab child window text against the
+/// OS-localized Control Panel name.
+unsafe fn is_control_panel_window(h: HWND, pid: u32) -> bool {
+    if winrust_common::proc::cmdline(pid).as_deref().is_some_and(is_control_panel_cmdline) {
+        return true;
+    }
+    let cp = localized_control_panel_name();
+    let title = unsafe { window_text(h) };
+    if is_control_panel_text(&title, cp) {
+        return true;
+    }
+    struct Probe<'a> {
+        cp: &'a str,
+        found: bool,
+    }
+    unsafe extern "system" fn check_child(child: HWND, lparam: LPARAM) -> BOOL {
+        let probe = unsafe { &mut *(lparam as *mut Probe<'_>) };
+        let cls = unsafe { window_class_name(child) };
+        if cls.eq_ignore_ascii_case("ToolbarWindow32")
+            || cls.eq_ignore_ascii_case("ShellTabWindowClass")
+            || cls.eq_ignore_ascii_case("Edit")
+        {
+            let text = unsafe { window_text(child) };
+            if is_control_panel_text(&text, probe.cp) {
+                probe.found = true;
+                return 0;
+            }
+        }
+        1
+    }
+    let mut probe = Probe { cp, found: false };
+    unsafe { EnumChildWindows(h, Some(check_child), &mut probe as *mut Probe<'_> as LPARAM) };
+    probe.found
+}
+
+/// Immediately hides and closes a Windows File Explorer window (`CabinetWClass` / `ExploreWClass`) when permanent
+/// blocking is active. Leaves Control Panel, Open/Save dialogs (`#32770`), Windows Settings, and emergency recovery
+/// (when `topbar` is not running) untouched. Returns `true` if the window was blocked.
+unsafe fn maybe_block_file_explorer(h: HWND) -> bool {
+    if !BLOCK_FILE_EXPLORER.load(Relaxed) || h.is_null() {
+        return false;
+    }
+    if unsafe { GetAncestor(h, GA_ROOT) } != h {
+        return false;
+    }
+    let cls = unsafe { window_class_name(h) };
+    if !is_file_explorer_class(&cls) {
+        return false;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(h, &mut pid) };
+    let exe = winrust_common::proc::exe_name(pid);
+    let is_cp = unsafe { is_control_panel_window(h, pid) };
+    if !should_block_explorer_window(true, bar_up(), &cls, exe.as_deref(), is_cp) {
+        return false;
+    }
+    let title = unsafe { window_text(h) };
+    unsafe {
+        ShowWindow(h, SW_HIDE);
+        PostMessageW(h, WM_CLOSE, 0, 0);
+    }
+    log(&format!("blocked Windows File Explorer window (class={cls}, pid={pid}, title={title:?})"));
+    true
+}
+
+fn sweep_stray_file_explorers() {
+    if !BLOCK_FILE_EXPLORER.load(Relaxed) {
+        return;
+    }
+    unsafe extern "system" fn cb(h: HWND, _: LPARAM) -> BOOL {
+        unsafe {
+            if IsWindowVisible(h) != 0 {
+                let _ = maybe_block_file_explorer(h);
+            }
+        }
+        1
+    }
+    unsafe { EnumWindows(Some(cb), 0) };
+}
 
 /// Explorer is not the shell, so the dialogs it normally places (Windows' "How do you want to open this file?" chooser,
 /// Properties, ...) can be created at (0,0) or off the monitor and get clipped (#191). Pull a shown top-level window back
@@ -138,12 +344,20 @@ unsafe fn keep_inside(h: HWND) {
     }
 }
 
-/// Keeps stray dialogs on screen for sessions without Explorer. A WinEvent hook, not a poll: nothing runs until a window
-/// shows, and only that window is looked at. Installed on its own thread, which pumps the messages the hook needs.
-fn watch_stray_windows() {
+/// Keeps stray dialogs on screen for sessions without Explorer, and blocks stray Windows File Explorer windows
+/// when `block_explorer` is enabled. A WinEvent hook, not a poll: nothing runs until a window shows, and only that
+/// window is looked at. Installed on its own thread, which pumps the messages the hook needs.
+fn watch_stray_windows(block_explorer: bool) {
     use windows_sys::Win32::UI::Accessibility::SetWinEventHook;
+    BLOCK_FILE_EXPLORER.store(block_explorer, Relaxed);
     unsafe extern "system" fn on_show(_hook: *mut std::ffi::c_void, _event: u32, h: HWND, id_object: i32, id_child: i32, _thread: u32, _time: u32) {
-        if id_object == OBJID_WINDOW && id_child == CHILDID_SELF as i32 { unsafe { keep_inside(h) }; }
+        if id_object == OBJID_WINDOW && id_child == CHILDID_SELF as i32 {
+            unsafe {
+                if !maybe_block_file_explorer(h) {
+                    keep_inside(h);
+                }
+            }
+        }
     }
     thread::spawn(|| unsafe {
         SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, ptr::null_mut(), Some(on_show), 0, 0, WINEVENT_OUTOFCONTEXT);
@@ -189,25 +403,45 @@ fn log(msg: &str) {
 
 fn run_shell() {
     unsafe { windows_sys::Win32::System::Console::FreeConsole() };
-    log("start");
+    let Some(_single) = acquire_single_instance() else {
+        log("shell: already running, exiting");
+        return;
+    };
+    let policy = DesktopPolicy::new(replace_on(), reg::get_dword(r"HKCU\Software\rs-shell", "NativeDesktop") == Some(1));
+    let block_fe = policy.replace && block_file_explorer_on();
+    log(&format!("start (replace explorer: {}, native desktop: {}, block file explorer: {block_fe})", policy.replace, !policy.custom_desktop));
+
+    // If the user opted out of replacing Explorer (NativeDesktop=1 or ReplaceExplorer=0) while Winlogon\Shell still
+    // points to rs-shell.exe, bring up Explorer cleanly as the real shell first so it never opens a folder window.
+    if !policy.replace {
+        if winrust_common::proc::shell_explorers().is_empty() {
+            start_shell_explorer();
+        }
+        let t = Instant::now();
+        let ok = winrust_common::settings::wait_for_explorer_shell(Duration::from_secs(15));
+        log(&format!("explorer shell {} after {} s", if ok { "up" } else { "not up" }, t.elapsed().as_secs()));
+        let wp = thread::spawn(|| winrust_common::wallpaper::bmp(false));
+        wait_for_bar_or_spawn(Duration::from_millis(3500));
+        let hk = find_exe("reshell.exe");
+        if hk.exists() { log(&format!("reshell spawn -> {:?}", quiet(&hk).spawn().map(|_| ()))); }
+        let _ = wp.join();
+        let desktop = dir().join("rs-desktop.exe");
+        let up = || unsafe { !FindWindowW(wide("Progman").as_ptr(), wide("rs-desktop").as_ptr()).is_null() };
+        if policy.custom_desktop && desktop.exists() && !up() {
+            log(&format!("desktop spawn -> {:?}", quiet(&desktop).arg("--desktop").spawn().map(|_| ())));
+        }
+        overlay_watch(policy, desktop, up);
+        return;
+    }
+
     start_app_runtime();
-    watch_stray_windows(); // Explorer is gone here: keep its dialogs (the "open this file" chooser) on screen (#191)
+    watch_stray_windows(block_fe); // Explorer is gone here: keep dialogs on screen (#191) and block stray File Explorer windows
     // without explorer a minimized window is drawn as a little caption stub on the desktop (apps started with
     // --minimized left grey rectangles over the icons): hide them, the bar lists the windows anyway
     let mut mm = MINIMIZEDMETRICS { cbSize: size_of::<MINIMIZEDMETRICS>() as u32, iWidth: 0, iHorzGap: 0, iVertGap: 0, iArrange: ARW_HIDE as i32 };
     unsafe { SystemParametersInfoW(SPI_SETMINIMIZEDMETRICS, mm.cbSize, &mut mm as *mut _ as _, 0) };
     // the desktop is blank without explorer: repaint the user's wallpaper (again below, once the session has settled)
     thread::spawn(set_wallpaper); // the first conversion takes a second or two; do not hold up autostart
-    let list = autostart();
-    log(&format!("autostart: {} entries", list.len()));
-    for c in list {
-        let r = quiet("cmd").raw_arg(format!("/c start \"\" {c}")).creation_flags(NO_WINDOW).spawn();
-        log(&format!("start {c} -> {:?}", r.map(|_| ())));
-    }
-    thread::sleep(Duration::from_secs(4)); // topbar may already have been started by its own Run entry
-    set_wallpaper();
-    // no bar yet (its logon task is gone in user mode): start it and its hotkey helper from our folder, with our normal rights
-    if !bar_up() { log(&format!("topbar spawn -> {:?}", quiet(find_exe("topbar.exe")).spawn().map(|_| ()))); }
     let hotkeys = find_exe("reshell.exe"); // lives in topbar's folder, not ours
     if hotkeys.exists() { log(&format!("reshell spawn -> {:?}", quiet(&hotkeys).spawn().map(|_| ()))); }
     let desktop = dir().join("rs-desktop.exe");
@@ -215,9 +449,33 @@ fn run_shell() {
     let desktop_up = || unsafe { !FindWindowW(wide("Progman").as_ptr(), wide("rs-desktop").as_ptr()).is_null() };
     log(&format!("desktop exe {} exists={} up={}", desktop.display(), desktop.exists(), desktop_up()));
     if desktop.exists() && !desktop_up() { log(&format!("desktop spawn -> {:?}", quiet(&desktop).arg("--desktop").spawn().map(|_| ()))); }
+    // Run user autostart entries asynchronously so slow startup apps never delay the bar or desktop.
+    thread::spawn(|| {
+        let list = autostart();
+        log(&format!("autostart: {} entries", list.len()));
+        for c in list {
+            let r = quiet("cmd").raw_arg(format!("/c start \"\" {c}")).creation_flags(NO_WINDOW).spawn();
+            log(&format!("start {c} -> {:?}", r.map(|_| ())));
+        }
+    });
+    // Give the elevated `topbar` logon Scheduled Task a short window to come up first; spawn directly if it did not.
+    wait_for_bar_or_spawn(Duration::from_millis(3500));
+    set_wallpaper();
+    sweep_stray_file_explorers();
     // the supervisor runs on its own thread; this one owns the hotkeys (RegisterHotKey needs the thread's message loop)
-    thread::spawn(supervise);
+    thread::spawn(move || supervise(desktop));
     hotkey_loop();
+}
+
+/// Waits briefly for the elevated `topbar` Scheduled Task to bring up the bar, spawning `topbar.exe` directly as fallback.
+fn wait_for_bar_or_spawn(wait: Duration) {
+    let start = Instant::now();
+    while !bar_up() && start.elapsed() < wait {
+        thread::sleep(Duration::from_millis(200));
+    }
+    if !bar_up() {
+        log(&format!("topbar spawn -> {:?}", quiet(find_exe("topbar.exe")).spawn().map(|_| ())));
+    }
 }
 
 /// Win+D (show desktop) and Win+E (file manager) for sessions where Explorer is not the shell. Never returns.
@@ -239,17 +497,26 @@ fn hotkey_loop() {
     }
 }
 
-/// Keeps topbar alive; if it will not stay up, hands the session to explorer.exe and ends the shell.
-fn supervise() {
-    let (mut starts, mut since, mut misses) = (0, Instant::now(), 0);
+/// Keeps topbar and rs-desktop alive; if topbar will not stay up, hands the session to explorer.exe and ends the shell.
+fn supervise(desktop: PathBuf) {
+    let desktop_up = || unsafe { !FindWindowW(wide("Progman").as_ptr(), wide("rs-desktop").as_ptr()).is_null() };
+    let (mut starts, mut since, mut misses, mut dmiss) = (0, Instant::now(), 0, 0);
     loop {
         unsafe { EnumWindows(Some(park), 0) };
+        sweep_stray_file_explorers();
+        let lent = || winrust_common::settings::explorer_lent();
+        dmiss = if desktop.exists() && !desktop_up() && !lent() { dmiss + 1 } else { 0 };
+        if dmiss >= 4 {
+            log(&format!("desktop respawn -> {:?}", quiet(&desktop).arg("--desktop").spawn().map(|_| ())));
+            dmiss = 0;
+        }
         if bar_up() { misses = 0; } else { misses += 1; }
         if misses >= 6 { // ~6 s: the loop ticks every second now
             if since.elapsed() > Duration::from_secs(120) { (starts, since) = (0, Instant::now()); }
             starts += 1;
             if starts > 3 || quiet(find_exe("topbar.exe")).spawn().is_err() {
                 // topbar will not stay up: hand the session to explorer so the user is never left with nothing
+                BLOCK_FILE_EXPLORER.store(false, Relaxed);
                 log(&format!("topbar supervisor fallback to explorer.exe after starts={starts}"));
                 let _ = quiet(find_exe("topbar.exe")).arg("--restore").creation_flags(NO_WINDOW).status();
                 let _ = quiet("explorer.exe").spawn();
@@ -378,20 +645,30 @@ fn start_native_explorer() {
 
 fn overlay() {
     unsafe { windows_sys::Win32::System::Console::FreeConsole() };
+    let Some(_single) = acquire_single_instance() else {
+        log("overlay: already running, exiting");
+        return;
+    };
     let policy = DesktopPolicy::new(replace_on(), reg::get_dword(r"HKCU\Software\rs-shell", "NativeDesktop") == Some(1));
     let replace = policy.replace;
-    log(&format!("overlay start (replace explorer: {replace}, native desktop: {})", !policy.custom_desktop));
+    let block_fe = replace && block_file_explorer_on();
+    log(&format!("overlay start (replace explorer: {replace}, native desktop: {}, block file explorer: {block_fe})", !policy.custom_desktop));
     if !policy.custom_desktop && winrust_common::proc::shell_explorers().is_empty() {
         start_native_explorer();
     }
-    // Explorer kept as the shell: it must be up before the bar and our desktop (each waits for it too), or it never becomes the
-    // shell; and the watch below must not count the waiting bar as one that keeps dying
+    // Explorer kept as the shell, OR legacy overlay mode where Winlogon\Shell is still explorer.exe:
+    // wait for a booting Explorer to register its shell before creating Progman, otherwise Explorer sees Progman
+    // and opens a Windows File Explorer folder window instead of initializing as the shell.
     if !replace {
         let t = Instant::now();
         let ok = winrust_common::settings::wait_for_explorer(Duration::from_secs(45));
         log(&format!("explorer shell {} after {} s", if ok { "up" } else { "not up" }, t.elapsed().as_secs()));
+    } else if winrust_common::settings::explorer_is_configured_shell() {
+        let t = Instant::now();
+        let ok = winrust_common::settings::wait_for_explorer_shell(Duration::from_secs(10));
+        log(&format!("boot explorer shell {} after {} s (overlay race guard)", if ok { "up" } else { "not up" }, t.elapsed().as_secs()));
     }
-    if replace { watch_stray_windows(); } // Explorer is ended below: keep its dialogs on screen (#191)
+    if replace { watch_stray_windows(block_fe); } // Explorer is ended below: keep dialogs on screen (#191) and block stray File Explorer windows
     let wp = thread::spawn(|| winrust_common::wallpaper::bmp(false)); // the BMP the desktop window paints; the system wallpaper stays Explorer's
     if !bar_up() { log(&format!("topbar spawn -> {:?}", quiet(find_exe("topbar.exe")).spawn().map(|_| ()))); }
     // Win+I / Win+E / Win+D live in reshell: its Run entry may be missing (another account's HKCU), and without it Explorer's own Win+I
@@ -402,6 +679,7 @@ fn overlay() {
     let desktop = dir().join("rs-desktop.exe");
     let up = || unsafe { !FindWindowW(wide("Progman").as_ptr(), wide("rs-desktop").as_ptr()).is_null() };
     if policy.custom_desktop && desktop.exists() && !up() { log(&format!("desktop spawn -> {:?}", quiet(&desktop).arg("--desktop").spawn().map(|_| ()))); }
+    sweep_stray_file_explorers();
     if replace {
         // Explorer is being replaced: this thread watches, the main one owns Win+D / Win+E
         thread::spawn(move || overlay_watch(policy, desktop, up));
@@ -426,6 +704,7 @@ fn overlay_watch(policy: DesktopPolicy, desktop: PathBuf, up: impl Fn() -> bool)
     let (mut kids, mut last) = (vec![], began);
     loop {
         thread::sleep(Duration::from_secs(3));
+        sweep_stray_file_explorers();
         if !policy.custom_desktop && native_retry.elapsed() >= Duration::from_secs(15) {
             native_retry = Instant::now();
             if winrust_common::proc::shell_explorers().is_empty() { start_native_explorer(); }
@@ -459,6 +738,7 @@ fn overlay_watch(policy: DesktopPolicy, desktop: PathBuf, up: impl Fn() -> bool)
         starts += 1;
         if starts > 3 || quiet(find_exe("topbar.exe")).spawn().is_err() {
             // the bar will not stay up: give the system's taskbar (and, if we ended it, Explorer) back and stop
+            BLOCK_FILE_EXPLORER.store(false, Relaxed);
             let _ = quiet(find_exe("topbar.exe")).arg("--restore").creation_flags(NO_WINDOW).status();
             if replace { start_shell_explorer(); }
             log("overlay: topbar keeps dying, system shell restored");
@@ -502,6 +782,8 @@ fn main() {
         ["--overlay"] => { overlay(); 0 }
         ["--dry-run"] => {
             println!("desktop policy: {:?}", DesktopPolicy::new(replace_on(), reg::get_dword(r"HKCU\Software\rs-shell", "NativeDesktop") == Some(1)));
+            println!("block file explorer: {}", block_file_explorer_on());
+            println!("explorer configured shell: {}", winrust_common::settings::explorer_is_configured_shell());
             println!("wallpaper: {:?}", reg::get_text(r"HKCU\Control Panel\Desktop", "WallPaper"));
             autostart().iter().for_each(|c| println!("autostart: {c}"));
             println!("topbar: {} ({})", find_exe("topbar.exe").display(), if find_exe("topbar.exe").exists() { "found" } else { "MISSING" });
@@ -513,7 +795,7 @@ fn main() {
             if !find_exe("topbar.exe").exists() {
                 eprintln!("refusing: topbar.exe is not next to {} (no bar = no way to launch anything)", exe.display());
                 1
-            } else if reg(&["add", WINLOGON, "/v", "Shell", "/t", "REG_SZ", "/d", &exe.to_string_lossy(), "/f"]).is_some() {
+            } else if reg(&["add", WINLOGON, "/v", "Shell", "/t", "REG_SZ", "/d", &format!("\"{}\"", exe.display()), "/f"]).is_some() {
                 println!("done: you get rs-shell instead of explorer at the next sign-in.\nundo: rs-shell --disable   (or: reg delete \"{WINLOGON}\" /v Shell /f)");
                 0
             } else { eprintln!("reg add failed"); 1 }
@@ -606,5 +888,31 @@ mod tests {
         let off = super::parse_disabled(&out);
         assert!(off.contains("discord") && off.contains("spotify web"));
         assert!(!off.contains("onedrive") && !off.contains("odd") && !off.contains("junk"));
+    }
+
+    #[test]
+    fn selective_file_explorer_blocker_guards_control_panel_dialogs_and_recovery() {
+        use super::{is_control_panel_cmdline, is_control_panel_text, should_block_explorer_window};
+        // Normal File Explorer folder windows owned by explorer.exe are blocked when topbar is alive.
+        assert!(should_block_explorer_window(true, true, "CabinetWClass", Some("explorer.exe"), false));
+        assert!(should_block_explorer_window(true, true, "ExploreWClass", Some("EXPLORER.EXE"), false));
+        // Control Panel windows inside CabinetWClass are NEVER blocked.
+        assert!(!should_block_explorer_window(true, true, "CabinetWClass", Some("explorer.exe"), true));
+        // Open/Save dialogs (#32770), Settings (ApplicationFrameWindow), Arke, etc. are NEVER blocked.
+        assert!(!should_block_explorer_window(true, true, "#32770", Some("explorer.exe"), false));
+        assert!(!should_block_explorer_window(true, true, "ApplicationFrameWindow", Some("ApplicationFrameHost.exe"), false));
+        assert!(!should_block_explorer_window(true, true, "CabinetWClass", Some("arke.exe"), false));
+        // Safety valve: if topbar is down (emergency recovery) or blocking is disabled, never block.
+        assert!(!should_block_explorer_window(true, false, "CabinetWClass", Some("explorer.exe"), false));
+        assert!(!should_block_explorer_window(false, true, "CabinetWClass", Some("explorer.exe"), false));
+        // Control Panel detection handles localized names, English fallback, and CLSID/cmdline.
+        assert!(is_control_panel_text("Address: Control Panel\\Programs", "Control Panel"));
+        assert!(is_control_panel_text("Panel Kontrol", "Panel Kontrol"));
+        assert!(is_control_panel_text("Адрес: Панель управления\\Все элементы панели управления", "Панель управления"));
+        assert!(!is_control_panel_text("Home - File Explorer", "Control Panel"));
+        assert!(!is_control_panel_text("C:\\Users\\INOK\\Downloads", "Panel Kontrol"));
+        assert!(is_control_panel_cmdline(r"C:\Windows\explorer.exe shell:ControlPanelFolder"));
+        assert!(is_control_panel_cmdline(r"C:\Windows\explorer.exe ::{26EE0668-A00A-44D7-9371-BEB064C98683}"));
+        assert!(!is_control_panel_cmdline(r"C:\Windows\explorer.exe"));
     }
 }

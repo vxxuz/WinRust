@@ -613,6 +613,8 @@ fn raise(h: HWND) {
 }
 
 /// Activates `h` without cross-process `AttachThreadInput` (`H-R1-04`, `ADR-002`).
+/// Uses `SwitchToThisWindow` fallback when the Dock's `WS_EX_NOACTIVATE` style prevents direct
+/// `SetForegroundWindow` from succeeding while another app holds foreground lock.
 pub fn activate(h: HWND) {
     unsafe {
         if h.0.is_null() || !IsWindow(h).as_bool() {
@@ -624,22 +626,30 @@ pub fn activate(h: HWND) {
         if pid != 0 {
             let _ = AllowSetForegroundWindow(pid);
         }
-        if SetForegroundWindow(h).as_bool() {
+        if SetForegroundWindow(h).as_bool() && GetForegroundWindow() == h {
             raise(h);
             return;
         }
-        raise(h);
         if !IsHungAppWindow(h).as_bool() {
+            SwitchToThisWindow(h, true);
+            let _ = SetForegroundWindow(h);
+            if GetForegroundWindow() == h {
+                raise(h);
+                return;
+            }
             let _ = BringWindowToTop(h);
         }
-        let fi = FLASHWINFO {
-            cbSize: size_of::<FLASHWINFO>() as u32,
-            hwnd: h,
-            dwFlags: FLASHW_CAPTION | FLASHW_TRAY,
-            uCount: 1,
-            dwTimeout: 0,
-        };
-        let _ = FlashWindowEx(&fi);
+        raise(h);
+        if GetForegroundWindow() != h {
+            let fi = FLASHWINFO {
+                cbSize: size_of::<FLASHWINFO>() as u32,
+                hwnd: h,
+                dwFlags: FLASHW_CAPTION | FLASHW_TRAY,
+                uCount: 1,
+                dwTimeout: 0,
+            };
+            let _ = FlashWindowEx(&fi);
+        }
     }
 }
 

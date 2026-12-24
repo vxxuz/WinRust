@@ -2,8 +2,8 @@
 //! and (with `rs-shell.exe` + `rs-desktop.exe`) as the desktop shell (`ADR-005`).
 use crate::*;
 use windows_sys::Win32::System::Registry::{
-    HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_DWORD, RRF_RT_REG_DWORD,
-    RegCloseKey, RegDeleteValueW, RegFlushKey, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
+    HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_DWORD, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ,
+    RRF_RT_REG_SZ, RegCloseKey, RegDeleteValueW, RegFlushKey, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
 };
 
 mod dword_snapshot;
@@ -25,6 +25,13 @@ const AUTO_RESTART_SHELL: dword_snapshot::OptionalDwordBackup<'static> = dword_s
     saved: (RX_STATE, "AutoRestartShell"),
     absent: (RX_STATE, "AutoRestartShellAbsent"),
 };
+const WINLOGON_SHELL: dword_snapshot::OptionalStringBackup<'static> = dword_snapshot::OptionalStringBackup {
+    target: (WINLOGON_KEY, "Shell"),
+    saved: (RX_STATE, "WinlogonShell"),
+    absent: (RX_STATE, "WinlogonShellAbsent"),
+};
+const EXPLORER_ADVANCED_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
+const HKCU_WINLOGON_KEY: &str = r"HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
 const MISSING_AUTO_RESTART_BACKUP: Tr = Tr(
     "нет копии AutoRestartShell: значение оставлено как есть",
     "no AutoRestartShell backup: the value was left in place",
@@ -78,8 +85,8 @@ fn trim_write((key, name): Dword<'_>, value: u32) -> Result<(), String> {
     }
     let bytes = value.to_le_bytes();
     let mut code = unsafe { RegSetValueExW(handle, value_name.as_ptr(), 0, REG_DWORD, bytes.as_ptr(), bytes.len() as u32) };
-    if code == ERROR_SUCCESS && key == RX_STATE {
-        // The backup and the service setting are in different hives. Persist the backup first.
+    if code == ERROR_SUCCESS && (key == RX_STATE || key == WINLOGON_KEY) {
+        // Flush both backup and Winlogon keys to disk immediately so a hard reset never reverts shell changes.
         code = unsafe { RegFlushKey(handle) };
     }
     unsafe { RegCloseKey(handle) };
@@ -90,6 +97,67 @@ fn trim_write((key, name): Dword<'_>, value: u32) -> Result<(), String> {
         return Err(tf!("{key}: не удалось подтвердить запись {name}", "{key}: could not verify the write to {name}", ja: "{key}: {name} への書き込みを確認できませんでした", pt: "{key}: não foi possível verificar a gravação em {name}", zh: "{key}：无法确认对 {name} 的写入", es: "{key}: no se pudo verificar la escritura en {name}", de: "{key}: Schreibvorgang auf {name} konnte nicht überprüft werden", fr: "{key} : impossible de vérifier l’écriture de {name}", tr: "{key}: yazma işlemi tamamlanamadı {name}", tw: "{key}：無法驗證寫入至 {name} 的結果"));
     }
     Ok(())
+}
+
+fn trim_read_sz((key, name): Dword<'_>) -> Result<Option<String>, String> {
+    let subkey = trim_subkey(key);
+    let value_name = wide(name);
+    let mut data = vec![0u16; 32_767];
+    let mut bytes = (data.len() * size_of::<u16>()) as u32;
+    let code = unsafe {
+        RegGetValueW(HKEY_LOCAL_MACHINE, subkey.as_ptr(), value_name.as_ptr(), RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+            null_mut(), data.as_mut_ptr().cast(), &mut bytes)
+    };
+    match code {
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => return Ok(None),
+        ERROR_SUCCESS => {}
+        _ => return Err(trim_registry_error(key, name, code)),
+    }
+    let count = bytes as usize / size_of::<u16>();
+    if !bytes.is_multiple_of(size_of::<u16>() as u32) || count == 0 || count > data.len() || data[count - 1] != 0 {
+        return Err(trim_registry_error(key, name, ERROR_INVALID_DATA));
+    }
+    String::from_utf16(&data[..count - 1]).map(Some).map_err(|_| trim_registry_error(key, name, ERROR_INVALID_DATA))
+}
+
+fn trim_write_sz((key, name): Dword<'_>, value: &str) -> Result<(), String> {
+    let subkey = trim_subkey(key);
+    let value_name = wide(name);
+    let mut handle = null_mut();
+    let code = unsafe {
+        RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey.as_ptr(), 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &mut handle)
+    };
+    if code != ERROR_SUCCESS {
+        return Err(trim_registry_error(key, name, code));
+    }
+    let wval = wide(value);
+    let bytes = (wval.len() * size_of::<u16>()) as u32;
+    let mut code = unsafe { RegSetValueExW(handle, value_name.as_ptr(), 0, REG_SZ, wval.as_ptr().cast(), bytes) };
+    if code == ERROR_SUCCESS && (key == RX_STATE || key == WINLOGON_KEY) {
+        // Flush both backup and Winlogon\Shell immediately so an instant reset never loses the shell switch.
+        code = unsafe { RegFlushKey(handle) };
+    }
+    unsafe { RegCloseKey(handle) };
+    if code != ERROR_SUCCESS {
+        return Err(trim_registry_error(key, name, code));
+    }
+    if trim_read_sz((key, name))?.as_deref() != Some(value) {
+        return Err(tf!("{key}: не удалось подтвердить запись {name}", "{key}: could not verify the write to {name}", ja: "{key}: {name} への書き込みを確認できませんでした", pt: "{key}: não foi possível verificar a gravação em {name}", zh: "{key}：无法确认对 {name} 的写入", es: "{key}: no se pudo verificar la escritura en {name}", de: "{key}: Schreibvorgang auf {name} konnte nicht überprüft werden", fr: "{key} : impossible de vérifier l’écriture de {name}", tr: "{key}: yazma işlemi tamamlanamadı {name}", tw: "{key}：無法驗證寫入至 {name} 的結果"));
+    }
+    Ok(())
+}
+
+fn flush_user_key(sid: &str, hkcu_key: &str) {
+    use windows_sys::Win32::System::Registry::HKEY_USERS;
+    let Some(rest) = hkcu_key.strip_prefix("HKCU\\") else { return };
+    let subkey = format!(r"{sid}\{rest}");
+    let mut handle = null_mut();
+    if unsafe { RegOpenKeyExW(HKEY_USERS, wide(&subkey).as_ptr(), 0, KEY_QUERY_VALUE, &mut handle) } == ERROR_SUCCESS {
+        unsafe {
+            let _ = RegFlushKey(handle);
+            RegCloseKey(handle);
+        }
+    }
 }
 
 fn saved_service_state(name: &str) -> Result<Option<ServiceState>, String> {
@@ -361,6 +429,7 @@ pub(crate) fn rx_installed() -> bool {
         || rx_dir().join("rust-explorer.exe").is_file()
         || arke_installed_for(ArkeOwner::Shell)
         || !matches!(AUTO_RESTART_SHELL.load(trim_read), Ok(None))
+        || !matches!(WINLOGON_SHELL.load(trim_read_sz, trim_read), Ok(None))
 }
 
 pub(crate) fn rx_install() -> Result<(), String> {
@@ -381,8 +450,8 @@ pub(crate) fn rx_install() -> Result<(), String> {
             let _ = run("taskkill", &["/f", "/im", n]); // an update: a running exe cannot be overwritten
         }
         fs::create_dir_all(rx_dir()).map_err(|e| e.to_string())?;
+        run("reg", &["add", RX_STATE, "/f"])?;
         if first_setup && !setup_pending {
-            run("reg", &["add", RX_STATE, "/f"])?;
             trim_write(RX_SETUP_PENDING, 1)?;
         }
         let (desk, sh) = (rx_dir().join("rs-desktop.exe"), rx_dir().join("rs-shell.exe"));
@@ -411,6 +480,13 @@ pub(crate) fn rx_install() -> Result<(), String> {
         if first_setup && !has_snapshot {
             AUTO_RESTART_SHELL.capture(trim_read, trim_write)?;
         }
+        if WINLOGON_SHELL.load(trim_read_sz, trim_read)?.is_none() {
+            if trim_read_sz(WINLOGON_SHELL.target)?.as_deref().is_some_and(dword_snapshot::is_rs_shell_command) {
+                trim_write_sz(WINLOGON_SHELL.saved, "explorer.exe")?;
+            } else {
+                WINLOGON_SHELL.capture(trim_read_sz, trim_write_sz, trim_read, trim_write)?;
+            }
+        }
         for k in RX_FOLDERS {
             let key = i18n::reg::for_user(k, sid);
             let c = format!(r"{key}\command");
@@ -428,8 +504,37 @@ pub(crate) fn rx_install() -> Result<(), String> {
             run("reg", &["add", RUN_KEY, "/v", "rs-overlay", "/t", "REG_SZ", "/d", &format!("\"{}\" --overlay", sh.display()), "/f"])?;
         }
         // on by default, but an update keeps the user's choice: turning it off in the gear menu must survive a reinstall
-        if first_setup || winrust_common::reg::get_dword(RX_SWITCH, "ReplaceExplorer").is_none() {
+        let user_switch = i18n::reg::for_user(RX_SWITCH, sid);
+        if first_setup || winrust_common::reg::get_dword(&user_switch, "ReplaceExplorer").is_none() {
             run("reg", &["add", RX_SWITCH, "/v", "ReplaceExplorer", "/t", "REG_DWORD", "/d", "1", "/f"])?;
+        }
+        if first_setup || winrust_common::reg::get_dword(&user_switch, "BlockFileExplorer").is_none() {
+            run("reg", &["add", RX_SWITCH, "/v", "BlockFileExplorer", "/t", "REG_DWORD", "/d", "1", "/f"])?;
+        }
+        // Prevent Explorer from ever restoring previous folder windows at logon (backed up once for uninstall).
+        let user_adv = i18n::reg::for_user(EXPLORER_ADVANCED_KEY, sid);
+        if winrust_common::reg::get_dword(&user_switch, "OrigPersistBrowsers").is_none()
+            && winrust_common::reg::get_dword(&user_switch, "OrigPersistBrowsersAbsent").is_none()
+        {
+            match winrust_common::reg::get_dword(&user_adv, "PersistBrowsers") {
+                Some(old) => {
+                    let _ = run("reg", &["add", RX_SWITCH, "/v", "OrigPersistBrowsers", "/t", "REG_DWORD", "/d", &old.to_string(), "/f"]);
+                }
+                None => {
+                    let _ = run("reg", &["add", RX_SWITCH, "/v", "OrigPersistBrowsersAbsent", "/t", "REG_DWORD", "/d", "1", "/f"]);
+                }
+            }
+        }
+        let _ = run("reg", &["add", EXPLORER_ADVANCED_KEY, "/v", "PersistBrowsers", "/t", "REG_DWORD", "/d", "0", "/f"]);
+        flush_user_key(sid, RX_SWITCH);
+        flush_user_key(sid, EXPLORER_ADVANCED_KEY);
+        let replace_enabled = first_setup || winrust_common::reg::get_dword(&user_switch, "ReplaceExplorer").unwrap_or(1) == 1;
+        let native_desktop = winrust_common::reg::get_dword(&user_switch, "NativeDesktop") == Some(1);
+        if replace_enabled && !native_desktop {
+            // Replace HKLM Winlogon\Shell with rs-shell.exe so Windows never spawns explorer.exe on first boot or restart.
+            trim_write_sz(WINLOGON_SHELL.target, &dword_snapshot::format_shell_command(&sh))?;
+        } else {
+            let _ = WINLOGON_SHELL.restore(trim_read_sz, trim_write_sz, trim_read, remove_dword);
         }
         if first_setup || has_snapshot {
             trim_write(AUTO_RESTART_SHELL.target, 0)?;
@@ -458,8 +563,9 @@ pub(crate) fn rx_install() -> Result<(), String> {
 
 pub(crate) fn rx_uninstall() -> Result<(), String> {
     let has_snapshot = AUTO_RESTART_SHELL.load(trim_read)?.is_some();
+    let has_shell_snapshot = WINLOGON_SHELL.load(trim_read_sz, trim_read)?.is_some();
     let has_desktop_bin = rx_dir().join("rs-desktop.exe").is_file() || rx_dir().join("rust-explorer.exe").is_file();
-    if !has_snapshot && trim_read(RX_SETUP_PENDING)? == Some(1) {
+    if !has_snapshot && !has_shell_snapshot && trim_read(RX_SETUP_PENDING)? == Some(1) {
         // The installer writes the shell associations only after it captures the baseline.
         let _ = uninstall_shared_arke(ArkeOwner::Shell);
         let dir = rx_dir();
@@ -470,10 +576,30 @@ pub(crate) fn rx_uninstall() -> Result<(), String> {
         }
         return remove_dword(RX_SETUP_PENDING);
     }
-    if !has_snapshot && !has_desktop_bin && !arke_installed_for(ArkeOwner::Shell) {
+    if !has_snapshot && !has_shell_snapshot && !has_desktop_bin && !arke_installed_for(ArkeOwner::Shell) {
         return Ok(());
     }
     let service_restore = restore_service_trim();
+    // Restore HKLM Winlogon\Shell first so Windows always boots back into explorer.exe (or the user's previous shell).
+    let shell_restored = WINLOGON_SHELL.restore(trim_read_sz, trim_write_sz, trim_read, remove_dword)?;
+    if !shell_restored
+        && trim_read_sz(WINLOGON_SHELL.target)?.as_deref().is_some_and(dword_snapshot::is_rs_shell_command)
+    {
+        trim_write_sz(WINLOGON_SHELL.target, "explorer.exe")?;
+    }
+    // Also clean up any legacy per-user HKCU Winlogon\Shell override pointing to rs-shell.exe.
+    if let Ok(session) = init() {
+        let user_wl = i18n::reg::for_user(HKCU_WINLOGON_KEY, &session.sid);
+        if winrust_common::reg::get_text(&user_wl, "Shell").as_deref().is_some_and(dword_snapshot::is_rs_shell_command) {
+            let _ = run("reg", &["delete", HKCU_WINLOGON_KEY, "/v", "Shell", "/f"]);
+        }
+        let user_switch = i18n::reg::for_user(RX_SWITCH, &session.sid);
+        if let Some(old) = winrust_common::reg::get_dword(&user_switch, "OrigPersistBrowsers") {
+            let _ = run("reg", &["add", EXPLORER_ADVANCED_KEY, "/v", "PersistBrowsers", "/t", "REG_DWORD", "/d", &old.to_string(), "/f"]);
+        } else if winrust_common::reg::get_dword(&user_switch, "OrigPersistBrowsersAbsent") == Some(1) {
+            let _ = run("reg", &["delete", EXPLORER_ADVANCED_KEY, "/v", "PersistBrowsers", "/f"]);
+        }
+    }
     // Windows may restart its shell again; our hooks off; then the shell back, unelevated, only if none is running
     if !AUTO_RESTART_SHELL.restore(trim_read, trim_write, remove_dword)? && has_desktop_bin {
         WARN.lock().unwrap().push(MISSING_AUTO_RESTART_BACKUP.get().into());
@@ -499,7 +625,7 @@ pub(crate) fn rx_uninstall() -> Result<(), String> {
     let _ = fs::remove_file(start_lnk("Rust Explorer"));
     uninstall_shared_arke(ArkeOwner::Shell)?;
     let remove_snapshot = run("reg", &["delete", RX_STATE, "/f"]);
-    if has_snapshot {
+    if has_snapshot || has_shell_snapshot {
         remove_snapshot?;
     }
     let _ = fs::remove_dir_all(rx_dir());
