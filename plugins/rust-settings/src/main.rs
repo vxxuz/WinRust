@@ -163,6 +163,7 @@ enum Cmd {
     DockOpenConfig,
     DockRestart,
     DockReset,
+    UpdateArke,
 }
 
 const CONFIRM_SECS: u32 = 15;
@@ -653,6 +654,7 @@ const BT_PAGE: usize = 4;
 const APPS_PAGE: usize = 5;
 const DOCK_PAGE: usize = 7;
 const MENU_PAGE: usize = 8;
+const ABOUT_PAGE: usize = 9;
 
 thread_local! { static EXPANDED: RefCell<Option<String>> = const { RefCell::new(None) } } // the adapter whose details show
 thread_local! { static RADIO: std::cell::Cell<Option<(bool, bool)>> = const { std::cell::Cell::new(None) } }
@@ -1110,16 +1112,42 @@ fn dynamic(page: usize, apps: &mut Option<Vec<ext::App>>) -> Option<Vec<Row>> {
         APPS_PAGE => Some(apps_rows(apps.get_or_insert_with(ext::programs))),
         DOCK_PAGE => Some(dock_rows()),
         MENU_PAGE => Some(menu_rows()),
+        ABOUT_PAGE => Some(about_rows()),
         _ => None,
     }
 }
 
-fn pages() -> Vec<Page> {
+fn about_rows() -> Vec<Row> {
     let reg = |n| sys::string(HKEY_LOCAL_MACHINE, NT, n).unwrap_or_default();
     let build: u32 = reg("CurrentBuild").parse().unwrap_or(0);
     let mut mem: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
     mem.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
     let ram = if unsafe { GlobalMemoryStatusEx(&mut mem) } != 0 { gb(mem.ullTotalPhys) } else { "?".into() };
+    let head = |s: &str| Row::Header(s.into());
+    let mut rows = vec![
+        head(t!("Устройство", "Device", ja: "デバイス", pt: "Dispositivo", zh: "设备", es: "Dispositivo", de: "Gerät", fr: "Appareil", tr: "Aygıt", tw: "裝置")),
+        Row::Info(t!("Имя компьютера", "Computer name", ja: "コンピューター名", pt: "Nome do computador", zh: "计算机名", es: "Nombre del equipo", de: "Computername", fr: "Nom de l’ordinateur", tr: "Bilgisayar adı", tw: "電腦名稱").into(), std::env::var("COMPUTERNAME").unwrap_or_default()),
+        Row::Info(t!("Оперативная память", "Memory", ja: "メモリ", pt: "Memória", zh: "内存", es: "Memoria", de: "Arbeitsspeicher", fr: "Mémoire", tr: "Bellek", tw: "記憶體").into(), ram),
+        head("Windows"),
+        Row::Info(t!("Выпуск", "Edition", ja: "エディション", pt: "Edição", zh: "发行版", es: "Edición", fr: "Édition", tr: "Sürüm", tw: "發行版本").into(), os_name(&reg("ProductName"), build)),
+        Row::Info(t!("Версия", "Version", ja: "バージョン", pt: "Versão", zh: "版本", es: "Versión", tr: "Versiyon", tw: "版本").into(), reg("DisplayVersion")),
+        Row::Info(t!("Сборка", "Build", ja: "ビルド", pt: "Compilação", zh: "内部版本", es: "Compilación", fr: "Numéro de build", tr: "Derleme", tw: "組建").into(), reg("CurrentBuild")),
+        head("WinRust"),
+        Row::Info(t!("Версия", "Version", ja: "バージョン", pt: "Versão", zh: "版本", es: "Versión", tr: "Versiyon", tw: "版本").into(), winrust_version()),
+    ];
+    if let Some(ver) = arke_version() {
+        rows.push(head("Arke"));
+        rows.push(Row::Info(t!("Версия", "Version", ja: "バージョン", pt: "Versão", zh: "版本", es: "Versión", tr: "Versiyon", tw: "版本").into(), ver));
+        rows.push(Row::Item(
+            t!("Обновить Arke до последней версии", "Update Arke to latest version", ja: "Arke を最新バージョンに更新", pt: "Atualizar Arke para a versão mais recente", zh: "将 Arke 更新到最新版本").into(),
+            "github.com/Koimsurai/Arke".into(),
+            Cmd::UpdateArke,
+        ));
+    }
+    rows
+}
+
+fn pages() -> Vec<Page> {
     let head = |s: &str| Row::Header(s.into());
     vec![
         Page { title: t!("Экран", "Display", ja: "ディスプレイ", pt: "Tela", zh: "显示器", es: "Pantalla", de: "Bildschirm", fr: "Écran", tr: "Ekran", tw: "顯示器", ko: "디스플레이").into(), rows: display_rows() },
@@ -1145,19 +1173,67 @@ fn pages() -> Vec<Page> {
         Page { title: t!("Меню правой кнопки", "Right-click menu", ja: "右クリック メニュー", pt: "Menu do botão direito", zh: "右键菜单", es: "Menú contextual", de: "Kontextmenü", fr: "Menu contextuel", tr: "Sağ tık menüsü", tw: "右鍵選單", ko: "마우스 오른쪽 버튼 메뉴").into(), rows: menu_rows() },
         Page {
             title: t!("О системе", "About", ja: "バージョン情報", pt: "Sobre", zh: "关于", es: "Acerca de", de: "Info", fr: "À propos", tr: "Hakkında", tw: "關於", ko: "정보").into(),
-            rows: vec![
-                head(t!("Устройство", "Device", ja: "デバイス", pt: "Dispositivo", zh: "设备", es: "Dispositivo", de: "Gerät", fr: "Appareil", tr: "Aygıt", tw: "裝置")),
-                Row::Info(t!("Имя компьютера", "Computer name", ja: "コンピューター名", pt: "Nome do computador", zh: "计算机名", es: "Nombre del equipo", de: "Computername", fr: "Nom de l’ordinateur", tr: "Bilgisayar adı", tw: "電腦名稱").into(), std::env::var("COMPUTERNAME").unwrap_or_default()),
-                Row::Info(t!("Оперативная память", "Memory", ja: "メモリ", pt: "Memória", zh: "内存", es: "Memoria", de: "Arbeitsspeicher", fr: "Mémoire", tr: "Bellek", tw: "記憶體").into(), ram),
-                head("Windows"),
-                Row::Info(t!("Выпуск", "Edition", ja: "エディション", pt: "Edição", zh: "发行版", es: "Edición", fr: "Édition", tr: "Sürüm", tw: "發行版本").into(), os_name(&reg("ProductName"), build)),
-                Row::Info(t!("Версия", "Version", ja: "バージョン", pt: "Versão", zh: "版本", es: "Versión", tr: "Versiyon", tw: "版本").into(), reg("DisplayVersion")),
-                Row::Info(t!("Сборка", "Build", ja: "ビルド", pt: "Compilação", zh: "内部版本", es: "Compilación", fr: "Numéro de build", tr: "Derleme", tw: "組建").into(), reg("CurrentBuild")),
-                head("WinRust"),
-                Row::Info(t!("Версия", "Version", ja: "バージョン", pt: "Versão", zh: "版本", es: "Versión", tr: "Versiyon", tw: "版本").into(), winrust_version()),
-            ],
+            rows: about_rows(),
         },
     ]
+}
+
+fn arke_exe_path() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into()))
+        .join("WinRust-Arke")
+        .join("arke.exe")
+}
+
+fn arke_version() -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    let exe = arke_exe_path();
+    if !exe.is_file() {
+        return None;
+    }
+    let out = std::process::Command::new(&exe)
+        .arg("--version")
+        .creation_flags(0x0800_0000)
+        .output()
+        .ok()?;
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if s.is_empty() { Some("installed".into()) } else { Some(s) }
+}
+
+fn run_update_arke() {
+    let exe = winrust_home().join("WinRust.exe");
+    if !exe.is_file() {
+        note(t!("WinRust.exe не найден в Program Files\\WinRust", "WinRust.exe not found in Program Files\\WinRust", ja: "Program Files\\WinRust に WinRust.exe が見つかりません", pt: "WinRust.exe não encontrado em Program Files\\WinRust", zh: "在 Program Files\\WinRust 中未找到 WinRust.exe").into());
+        return;
+    }
+    std::thread::spawn(move || {
+        use windows_sys::Win32::{
+            System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject},
+            UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW},
+        };
+        let verb = wide("runas");
+        let file = wide(&exe.to_string_lossy());
+        let args = wide("update arke");
+        let mut sei: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+        sei.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+        sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+        sei.lpVerb = verb.as_ptr();
+        sei.lpFile = file.as_ptr();
+        sei.lpParameters = args.as_ptr();
+        sei.nShow = SW_HIDE;
+        let mut code = 1u32;
+        if unsafe { ShellExecuteExW(&mut sei) } != 0 && !sei.hProcess.is_null() {
+            unsafe {
+                WaitForSingleObject(sei.hProcess, INFINITE);
+                GetExitCodeProcess(sei.hProcess, &mut code);
+                CloseHandle(sei.hProcess);
+            }
+        }
+        if code == 0 {
+            note(t!("Arke обновлён до последней версии", "Arke updated to the latest version", ja: "Arke を最新バージョンに更新しました", pt: "Arke atualizado para a versão mais recente", zh: "Arke 已更新到最新版本").into());
+        } else {
+            note(t!("Не удалось обновить Arke (отменено или нет сети)", "Could not update Arke (cancelled or offline)", ja: "Arke を更新できませんでした", pt: "Não foi possível atualizar o Arke", zh: "无法更新 Arke").into());
+        }
+    });
 }
 
 fn winrust_home() -> std::path::PathBuf {
@@ -1978,6 +2054,10 @@ unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                         } else {
                             say(t!("Не удалось найти topbar.exe", "Could not find topbar.exe", ja: "topbar.exe が見つかりませんでした", pt: "Não foi possível encontrar topbar.exe", zh: "找不到 topbar.exe").into());
                         }
+                    }
+                    Cmd::UpdateArke => {
+                        say(t!("Обновление Arke…", "Updating Arke…", ja: "Arke を更新しています…", pt: "Atualizando o Arke…", zh: "正在更新 Arke…").into());
+                        run_update_arke();
                     }
                     Cmd::Uninstall(_) | Cmd::BtUnpair(_) | Cmd::DockReset => {}
                 }

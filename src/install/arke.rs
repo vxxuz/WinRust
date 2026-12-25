@@ -35,6 +35,14 @@ pub(crate) const ARKE_MINISIGN_PUBKEY: &str = "RWTaWSr3SFSSunIocrKdQcaM3w3q2qEHs
 #[allow(dead_code)]
 pub(crate) const ARKE_OFFICIAL_BASE_URL: &str = "https://github.com/Koimsurai/Arke/releases/download/v0.13.2/";
 #[allow(dead_code)]
+pub(crate) const ARKE_LATEST_BASE_URL: &str = "https://github.com/Koimsurai/Arke/releases/latest/download/";
+#[allow(dead_code)]
+pub(crate) const ARKE_LATEST_EXE_NAME: &str = "arke.exe";
+#[allow(dead_code)]
+pub(crate) const ARKE_LATEST_MINISIG_NAME: &str = "arke.exe.minisig";
+#[allow(dead_code)]
+pub(crate) const ARKE_LATEST_SHA256_NAME: &str = "arke.exe.sha256";
+#[allow(dead_code)]
 pub(crate) const ARKE_RELEASE_PAGE_URL: &str = "https://github.com/Koimsurai/Arke/releases/tag/v0.13.2";
 #[allow(dead_code)]
 pub(crate) const ARKE_RAW_BASE_URL: &str = "https://raw.githubusercontent.com/Koimsurai/Arke/4cad40ee2b63a7b6bec084c3e57eff5e8dc6f7a3/";
@@ -216,6 +224,11 @@ pub(crate) fn validate_official_url(url: &str) -> Result<(), ArkeErrorKind> {
     validate_pinned_url_with_base(url, ARKE_OFFICIAL_BASE_URL)
 }
 
+/// Strict URL allowlist for official `Koimsurai/Arke` latest release assets (`releases/latest/download/`).
+pub(crate) fn validate_official_latest_url(url: &str) -> Result<(), ArkeErrorKind> {
+    validate_pinned_url_with_base(url, ARKE_LATEST_BASE_URL)
+}
+
 fn validate_license_raw_url(url: &str) -> Result<(), ArkeErrorKind> {
     validate_pinned_url_with_base(url, ARKE_RAW_BASE_URL)
 }
@@ -372,10 +385,159 @@ pub(crate) fn verify_arke_four_layers_expected(
     }
 }
 
+fn parse_semver_triple(v: &str) -> Option<(u64, u64, u64)> {
+    let v = v.trim().strip_prefix('v').unwrap_or(v.trim());
+    if v.contains('-') || v.contains('+') {
+        return None;
+    }
+    let mut it = v.split('.');
+    let major = it.next()?.parse::<u64>().ok()?;
+    let minor = it.next()?.parse::<u64>().ok()?;
+    let patch = it.next()?.parse::<u64>().ok()?;
+    if it.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+fn parse_sha256_file_hex(sha256_text: &str) -> Option<String> {
+    let tok = sha256_text.split_whitespace().next()?;
+    if tok.len() == 64 && tok.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(tok.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+fn parse_trusted_comment_latest_claims(comment: &str, expected_file: &str, min_version: &str) -> (bool, Option<String>) {
+    let mut files = Vec::new();
+    let mut versions = Vec::new();
+    for tok in comment.split_whitespace() {
+        if let Some(f) = tok.strip_prefix("file:") {
+            files.push(f);
+        } else if let Some(v) = tok.strip_prefix("version:") {
+            versions.push(v);
+        }
+    }
+    let file_ok = files.len() == 1 && files[0] == expected_file;
+    let min_sem = parse_semver_triple(min_version);
+    let valid_ver = if versions.len() == 1 {
+        let ver_str = versions[0];
+        match (parse_semver_triple(ver_str), min_sem) {
+            (Some(got), Some(min)) if got >= min => Some(ver_str.to_string()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    (file_ok, valid_ver)
+}
+
+/// Verifies an official `Koimsurai/Arke` latest release binary against the pinned Minisign public key
+/// (`ARKE_MINISIGN_PUBKEY`, Ed25519/BLAKE2b-512 `allow_legacy=false`), the release `.sha256` file,
+/// `file:arke.exe`, and a stable semver `version:X.Y.Z >= min_version` (rejecting downgrades and prereleases).
+pub(crate) fn verify_arke_latest_release(
+    exe_bytes: &[u8],
+    minisig_text: &str,
+    sha256_text: &str,
+    expected_pubkey: &str,
+    expected_file: &str,
+    min_version: &str,
+) -> (ArkeVerifyReport, Option<String>) {
+    let actual_sha256 = sha256_hex(exe_bytes);
+    let expected_sha = parse_sha256_file_hex(sha256_text);
+    let sha256_ok = expected_sha
+        .as_deref()
+        .is_some_and(|exp| actual_sha256.eq_ignore_ascii_case(exp));
+
+    let pk = match PublicKey::from_base64(expected_pubkey) {
+        Ok(pk) => pk,
+        Err(e) => {
+            return (
+                ArkeVerifyReport {
+                    sha256_ok,
+                    minisig_ok: false,
+                    file_ok: false,
+                    version_ok: false,
+                    detail: format!("invalid pinned minisign public key: {e}"),
+                },
+                None,
+            );
+        }
+    };
+
+    let sig = match Signature::decode(minisig_text) {
+        Ok(sig) => sig,
+        Err(e) => {
+            return (
+                ArkeVerifyReport {
+                    sha256_ok,
+                    minisig_ok: false,
+                    file_ok: false,
+                    version_ok: false,
+                    detail: format!("invalid .minisig format: {e}"),
+                },
+                None,
+            );
+        }
+    };
+
+    let minisig_res = pk.verify(exe_bytes, &sig, false);
+    let minisig_ok = minisig_res.is_ok();
+    let (file_ok, verified_version) = if minisig_ok {
+        parse_trusted_comment_latest_claims(sig.trusted_comment(), expected_file, min_version)
+    } else {
+        (false, None)
+    };
+    let version_ok = verified_version.is_some();
+
+    let detail = if sha256_ok && minisig_ok && file_ok && version_ok {
+        format!(
+            "4-layer check passed (SHA-256 + .minisig ED + file:{expected_file} + version:{})",
+            verified_version.as_deref().unwrap_or("?")
+        )
+    } else {
+        let mut reasons = Vec::new();
+        if !sha256_ok {
+            reasons.push(format!("SHA-256 mismatch (got {actual_sha256}, expected {expected_sha:?})"));
+        }
+        if let Err(e) = minisig_res {
+            reasons.push(format!(".minisig Ed25519/BLAKE2b-512 verification failed: {e}"));
+        } else {
+            if !file_ok {
+                reasons.push(format!("trusted comment file: mismatch (expected file:{expected_file})"));
+            }
+            if !version_ok {
+                reasons.push(format!(
+                    "trusted comment version: invalid, prerelease, or older than {min_version} (got {:?})",
+                    sig.trusted_comment()
+                ));
+            }
+        }
+        reasons.join("; ")
+    };
+
+    (
+        ArkeVerifyReport {
+            sha256_ok,
+            minisig_ok,
+            file_ok,
+            version_ok,
+            detail,
+        },
+        verified_version,
+    )
+}
+
 /// Validates `arke.exe --version` stdout (`arke 0.13.2 (<commit>)`).
 pub(crate) fn validate_arke_version_output(stdout: &str) -> bool {
+    validate_arke_version_output_for(stdout, ARKE_VERSION)
+}
+
+/// Validates `arke.exe --version` stdout against a specific expected version (e.g. `0.15.0`).
+pub(crate) fn validate_arke_version_output_for(stdout: &str, expected_version: &str) -> bool {
     let lower = stdout.to_ascii_lowercase();
-    lower.contains("arke") && lower.contains(ARKE_VERSION)
+    lower.contains("arke") && lower.contains(&expected_version.to_ascii_lowercase())
 }
 
 /// Generates the `AGPL-3.0-only` §6 `SOURCE_OFFER.txt` placed alongside `arke.exe` (`LIC-07`, `LIC-08`, `D1`, `D2`, `D4`).
@@ -554,10 +716,13 @@ fn remove_dir_with_retry(dir: &Path) -> Result<(), String> {
     }
 }
 
-/// Acquires `arke-0.13.2.exe` + `.minisig` into an admin-only staging folder (`%ProgramFiles%\WinRust\staging-<pid>\`),
-/// runs 4-layer cryptographic verification **on the staged copy** (anti-TOCTOU, `SEC-03`), invokes `f`,
+/// Acquires official Arke (`arke.exe` latest release when online, or verified offline companion)
+/// into an admin-only staging folder (`%ProgramFiles%\WinRust\staging-<pid>\`), runs 4-layer
+/// cryptographic verification **on the staged copy** (anti-TOCTOU, `SEC-03`), invokes `f`,
 /// and always removes staging (fail-closed on any verification or I/O error).
-pub(crate) fn with_verified_arke<T>(f: impl FnOnce(&Path, &ArkeVerifyReport) -> Result<T, String>) -> Result<T, String> {
+pub(crate) fn with_verified_arke<T>(
+    f: impl FnOnce(&Path, &ArkeVerifyReport, &str) -> Result<T, String>,
+) -> Result<T, String> {
     let pf = program_files_root();
     let parent = pf.join("WinRust");
     let staging = parent.join(format!("staging-{}", std::process::id()));
@@ -581,8 +746,9 @@ pub(crate) fn with_verified_arke<T>(f: impl FnOnce(&Path, &ArkeVerifyReport) -> 
     let result = (|| -> Result<T, String> {
         let staged_exe = staging.join(ARKE_EXE_NAME);
         let staged_sig = staging.join(ARKE_MINISIG_NAME);
+        let staged_sha = staging.join(ARKE_LATEST_SHA256_NAME);
 
-        match probe_companion_status() {
+        let (report, verified_version) = match probe_companion_status() {
             ArkeCompanionStatus::VerifiedReady(src_dir) => {
                 let src_exe = src_dir.join(ARKE_EXE_NAME);
                 let src_sig = src_dir.join(ARKE_MINISIG_NAME);
@@ -598,6 +764,9 @@ pub(crate) fn with_verified_arke<T>(f: impl FnOnce(&Path, &ArkeVerifyReport) -> 
                         let _ = fs::copy(&src_lic, staging.join(lic));
                     }
                 }
+                let exe_bytes = fs::read(&staged_exe).map_err(|e| format!("read staged exe: {e}"))?;
+                let sig_text = fs::read_to_string(&staged_sig).map_err(|e| format!("read staged .minisig: {e}"))?;
+                (verify_arke_four_layers(&exe_bytes, &sig_text), ARKE_VERSION.to_string())
             }
             ArkeCompanionStatus::MissingPayload if companion_bundle_dir().is_some() => {
                 return Err(format!(
@@ -605,18 +774,32 @@ pub(crate) fn with_verified_arke<T>(f: impl FnOnce(&Path, &ArkeVerifyReport) -> 
                 ));
             }
             ArkeCompanionStatus::MissingPayload | ArkeCompanionStatus::OnlineOnly => {
-                let exe_url = format!("{ARKE_OFFICIAL_BASE_URL}{ARKE_EXE_NAME}");
-                let sig_url = format!("{ARKE_OFFICIAL_BASE_URL}{ARKE_MINISIG_NAME}");
-                validate_official_url(&exe_url).map_err(|k| format!("blocked URL ({k:?}): {exe_url}"))?;
-                validate_official_url(&sig_url).map_err(|k| format!("blocked URL ({k:?}): {sig_url}"))?;
+                // Online path: fetch latest official Koimsurai/Arke release (verified via pinned Minisign PubKey + SHA-256).
+                let exe_url = format!("{ARKE_LATEST_BASE_URL}{ARKE_LATEST_EXE_NAME}");
+                let sig_url = format!("{ARKE_LATEST_BASE_URL}{ARKE_LATEST_MINISIG_NAME}");
+                let sha_url = format!("{ARKE_LATEST_BASE_URL}{ARKE_LATEST_SHA256_NAME}");
+                validate_official_latest_url(&exe_url).map_err(|k| format!("blocked URL ({k:?}): {exe_url}"))?;
+                validate_official_latest_url(&sig_url).map_err(|k| format!("blocked URL ({k:?}): {sig_url}"))?;
+                validate_official_latest_url(&sha_url).map_err(|k| format!("blocked URL ({k:?}): {sha_url}"))?;
                 curl_download(&exe_url, &staged_exe)?;
                 curl_download(&sig_url, &staged_sig)?;
-            }
-        }
+                curl_download(&sha_url, &staged_sha)?;
 
-        let exe_bytes = fs::read(&staged_exe).map_err(|e| format!("read staged exe: {e}"))?;
-        let sig_text = fs::read_to_string(&staged_sig).map_err(|e| format!("read staged .minisig: {e}"))?;
-        let report = verify_arke_four_layers(&exe_bytes, &sig_text);
+                let exe_bytes = fs::read(&staged_exe).map_err(|e| format!("read staged exe: {e}"))?;
+                let sig_text = fs::read_to_string(&staged_sig).map_err(|e| format!("read staged .minisig: {e}"))?;
+                let sha_text = fs::read_to_string(&staged_sha).map_err(|e| format!("read staged .sha256: {e}"))?;
+                let (rep, ver) = verify_arke_latest_release(
+                    &exe_bytes,
+                    &sig_text,
+                    &sha_text,
+                    ARKE_MINISIGN_PUBKEY,
+                    ARKE_LATEST_EXE_NAME,
+                    ARKE_VERSION,
+                );
+                (rep, ver.unwrap_or_else(|| ARKE_VERSION.to_string()))
+            }
+        };
+
         if let Ok(mut slot) = LAST_VERIFY_REPORT.lock() {
             *slot = Some(report.clone());
         }
@@ -628,8 +811,11 @@ pub(crate) fn with_verified_arke<T>(f: impl FnOnce(&Path, &ArkeVerifyReport) -> 
             winrust_common::error_log::log_error("arke-verify", &err);
             return Err(err);
         }
-        winrust_common::error_log::log_info("arke-verify", "4-layer cryptographic verification passed (arke-0.13.2.exe)");
-        f(&staging, &report)
+        winrust_common::error_log::log_info(
+            "arke-verify",
+            &format!("4-layer cryptographic verification passed (arke v{verified_version})"),
+        );
+        f(&staging, &report, &verified_version)
     })();
 
     let _ = fs::remove_dir_all(&staging);
@@ -838,11 +1024,35 @@ pub(crate) fn arke_restore_explorer() -> Result<(), String> {
     }
 }
 
-/// Verifies and installs `Koimsurai/Arke v0.13.2` into `%ProgramFiles%\WinRust-Arke\arke.exe`,
-/// runs `arke.exe --version` smoke check, copies the 5 verbatim license files, sets `owner` refcount
-/// in `HKLM\SOFTWARE\plugin-launcher\arke`, and writes `update_auto: false` on first install for non-admin users (`D3`).
+/// Grants Modify permission on `%ProgramFiles%\WinRust-Arke` to the signed-in user (or `BUILTIN\Users`
+/// via language-independent SID `S-1-5-32-545`) so Arke's own built-in updater can replace `arke.exe`
+/// in-place without Access Denied.
+fn grant_arke_self_update_permissions(dir: &Path) {
+    #[cfg(windows)]
+    {
+        let sid_grant = env::var(winrust_common::reg::SID_ENV)
+            .ok()
+            .filter(|s| winrust_common::reg::valid_sid(s))
+            .map(|s| format!("*{s}:(OI)(CI)M"))
+            .unwrap_or_else(|| "*S-1-5-32-545:(OI)(CI)M".to_string());
+        let icacls = PathBuf::from(env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()))
+            .join(r"System32\icacls.exe");
+        let _ = cmd_no_window(&icacls.to_string_lossy())
+            .args([&dir.to_string_lossy(), "/grant", &sid_grant, "/T", "/Q"])
+            .stdin(Stdio::null())
+            .output();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+    }
+}
+
+/// Verifies and installs the latest official `Koimsurai/Arke` release into `%ProgramFiles%\WinRust-Arke\arke.exe`,
+/// runs `arke.exe --version` smoke check, copies the license files, grants self-update permissions,
+/// and sets `owner` refcount in `HKLM\SOFTWARE\plugin-launcher\arke`.
 pub(crate) fn install_shared_arke(owner: ArkeOwner) -> Result<ArkeVerifyReport, String> {
-    with_verified_arke(|staging, report| {
+    with_verified_arke(|staging, report, verified_version| {
         let dir = arke_dir();
         if dir.exists() && is_reparse_point(&dir) {
             let err = format!("SEC-03: rejected reparse point {}", dir.display());
@@ -858,14 +1068,14 @@ pub(crate) fn install_shared_arke(owner: ArkeOwner) -> Result<ArkeVerifyReport, 
         }
         copy_with_retry(&staging.join(ARKE_EXE_NAME), &dst)?;
 
-        // Post-install smoke check: `arke.exe --version` must exit 0 and report `arke 0.13.2`.
+        // Post-install smoke check: `arke.exe --version` must exit 0 and report the verified version.
         let out = cmd_no_window(&dst.to_string_lossy())
             .arg("--version")
             .stdin(Stdio::null())
             .output()
             .map_err(|e| format!("arke.exe --version smoke check failed to launch: {e}"))?;
         let stdout = String::from_utf8_lossy(&out.stdout);
-        if !out.status.success() || !validate_arke_version_output(&stdout) {
+        if !out.status.success() || !validate_arke_version_output_for(&stdout, verified_version) {
             let err = format!(
                 "arke.exe --version smoke check failed (exit {:?}, output: {:?})",
                 out.status.code(),
@@ -876,14 +1086,48 @@ pub(crate) fn install_shared_arke(owner: ArkeOwner) -> Result<ArkeVerifyReport, 
         }
 
         copy_license_bundle(staging, &dir)?;
+        grant_arke_self_update_permissions(&dir);
         set_owner_flag(owner, true)?;
 
-        // D3: avoid dual-updater UAC prompts for non-admin users on initial install (never overwrites existing config).
-        if let Some((settings_path, non_admin)) = target_user_arke_settings() {
-            let _ = ensure_non_admin_update_auto_false(&settings_path, non_admin);
+        Ok(report.clone())
+    })
+}
+
+/// Updates an existing Arke installation in `%ProgramFiles%\WinRust-Arke\arke.exe` to the latest
+/// cryptographically verified official `Koimsurai/Arke` release without touching Explorer/shell hooks.
+#[allow(dead_code)]
+pub(crate) fn update_arke_latest() -> Result<String, String> {
+    if !arke_exe().is_file() {
+        return Err("Arke is not installed yet (install rust-explorer or rust-explorer-app first)".into());
+    }
+    with_verified_arke(|staging, _report, verified_version| {
+        let dir = arke_dir();
+        if dir.exists() && is_reparse_point(&dir) {
+            return Err(format!("SEC-03: rejected reparse point {}", dir.display()));
+        }
+        let dst = arke_exe();
+        let _ = arke_quit_graceful(10);
+        #[cfg(windows)]
+        winrust_common::proc::kill_exe(&dst);
+        copy_with_retry(&staging.join(ARKE_EXE_NAME), &dst)?;
+
+        let out = cmd_no_window(&dst.to_string_lossy())
+            .arg("--version")
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("arke.exe --version smoke check failed: {e}"))?;
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        if !out.status.success() || !validate_arke_version_output_for(&stdout, verified_version) {
+            return Err(format!(
+                "arke.exe --version smoke check failed (exit {:?}, output: {:?})",
+                out.status.code(),
+                stdout.trim()
+            ));
         }
 
-        Ok(report.clone())
+        copy_license_bundle(staging, &dir)?;
+        grant_arke_self_update_permissions(&dir);
+        Ok(format!("Arke updated to v{verified_version}"))
     })
 }
 
@@ -1165,6 +1409,18 @@ mod tests {
             validate_official_url("https://github.com/Koimsurai/Arke/releases/download/v0.13.2/arke-0.13.2.exe.minisig"),
             Ok(()),
         );
+        assert_eq!(
+            validate_official_latest_url("https://github.com/Koimsurai/Arke/releases/latest/download/arke.exe"),
+            Ok(()),
+        );
+        assert_eq!(
+            validate_official_latest_url("https://github.com/Koimsurai/Arke/releases/latest/download/arke.exe.minisig"),
+            Ok(()),
+        );
+        assert_eq!(
+            validate_official_latest_url("https://arke-explorer.com/arke.exe"),
+            Err(ArkeErrorKind::BlockedImpersonatorUrl),
+        );
         // Blocked confirmed malware impersonators (#1034)
         assert_eq!(
             validate_official_url("https://arke-explorer.com/download/arke-0.13.2.exe"),
@@ -1228,6 +1484,43 @@ mod tests {
         assert!(fs::read_to_string(&settings).unwrap().contains("\"update_auto\": true"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn latest_release_verification_accepts_newer_semver_and_rejects_downgrade_or_bad_sha() {
+        let sha_line = format!("{TEST_SHA256}  arke-0.13.2.exe\n");
+        let (ok_rep, ok_ver) = verify_arke_latest_release(
+            TEST_DATA,
+            TEST_SIG_VALID,
+            &sha_line,
+            TEST_PK,
+            ARKE_EXE_NAME,
+            "0.13.0",
+        );
+        assert!(ok_rep.all_passed(), "unexpected failure: {}", ok_rep.detail);
+        assert_eq!(ok_ver.as_deref(), Some("0.13.2"));
+
+        let (down_rep, down_ver) = verify_arke_latest_release(
+            TEST_DATA,
+            TEST_SIG_DOWNGRADE,
+            &sha_line,
+            TEST_PK,
+            ARKE_EXE_NAME,
+            "0.13.2",
+        );
+        assert!(!down_rep.all_passed());
+        assert_eq!(down_ver, None);
+
+        let (bad_sha_rep, _) = verify_arke_latest_release(
+            TEST_DATA,
+            TEST_SIG_VALID,
+            "0000000000000000000000000000000000000000000000000000000000000000  arke-0.13.2.exe\n",
+            TEST_PK,
+            ARKE_EXE_NAME,
+            "0.13.0",
+        );
+        assert!(!bad_sha_rep.all_passed());
+        assert!(!bad_sha_rep.sha256_ok);
     }
 
     #[test]
