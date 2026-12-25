@@ -66,62 +66,7 @@ pub fn minimize_all(wins: &[HWND]) {
 /// When `already_restored` is `true`, never issues a second async `ShowWindowAsync(..., SW_RESTORE)`
 /// (which would race against the first and un-maximize a previously maximized window).
 fn activate_restored_non_blocking(h: HWND, already_restored: bool) {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        AllowSetForegroundWindow, BringWindowToTop, FlashWindowEx, GetForegroundWindow,
-        IsHungAppWindow, IsIconic, IsWindow, SetForegroundWindow, SetWindowPos,
-        SwitchToThisWindow, FLASHWINFO, FLASHW_CAPTION, FLASHW_TRAY, HWND_TOP,
-        SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    };
-    unsafe {
-        if h.0.is_null() || !IsWindow(h).as_bool() {
-            return;
-        }
-        if !already_restored {
-            shell::restore(h);
-        }
-        // Wait briefly off the UI thread for `ShowWindowAsync` to clear `IsIconic`,
-        // otherwise `SetForegroundWindow` arrives while the window is still minimized and is ignored.
-        for _ in 0..20 {
-            if !IsIconic(h).as_bool() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        let pid = shell::window_pid(h);
-        if pid != 0 {
-            let _ = AllowSetForegroundWindow(pid);
-        }
-        if SetForegroundWindow(h).as_bool() && GetForegroundWindow() == h {
-            return;
-        }
-        if !IsHungAppWindow(h).as_bool() {
-            SwitchToThisWindow(h, true);
-            let _ = SetForegroundWindow(h);
-            if GetForegroundWindow() == h {
-                return;
-            }
-            let _ = BringWindowToTop(h);
-        }
-        let _ = SetWindowPos(
-            h,
-            HWND_TOP,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
-        );
-        if GetForegroundWindow() != h {
-            let fi = FLASHWINFO {
-                cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
-                hwnd: h,
-                dwFlags: FLASHW_CAPTION | FLASHW_TRAY,
-                uCount: 1,
-                dwTimeout: 0,
-            };
-            let _ = FlashWindowEx(&fi);
-        }
-    }
+    shell::activate_with_options(h, already_restored, true);
 }
 
 /// `minimized` is front first. They come back from the back, each put on top of the one before, so they

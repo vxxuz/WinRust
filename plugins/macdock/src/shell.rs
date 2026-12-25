@@ -612,38 +612,117 @@ fn raise(h: HWND) {
     }
 }
 
+fn activation_key_input(vk: u16, up: bool) -> windows::Win32::UI::Input::KeyboardAndMouse::INPUT {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY,
+    };
+    let flags = if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) };
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(vk),
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    }
+}
+
 /// Activates `h` without cross-process `AttachThreadInput` (`H-R1-04`, `ADR-002`).
-/// Uses `SwitchToThisWindow` fallback when the Dock's `WS_EX_NOACTIVATE` style prevents direct
-/// `SetForegroundWindow` from succeeding while another app holds foreground lock.
-pub fn activate(h: HWND) {
+/// Because the Dock window uses `WS_EX_NOACTIVATE` (and Genie restore runs on a worker thread),
+/// Windows' foreground lock often rejects plain `SetForegroundWindow` and leaves the target behind
+/// the active window. This sequence resolves any active modal popup (`GetLastActivePopup`),
+/// unlocks foreground activation via a momentary `Alt + VK 0xE8` `SendInput` guard (zero menu
+/// activation), falls back to `SwitchToThisWindow`, and finally performs a non-sticky
+/// `HWND_TOPMOST -> HWND_NOTOPMOST` Z-order promotion when needed.
+pub fn activate_with_options(h: HWND, already_restored: bool, wait_unminimize: bool) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, SendInput, INPUT, VK_MENU};
     unsafe {
         if h.0.is_null() || !IsWindow(h).as_bool() {
             return;
         }
-        restore(h);
+        if !already_restored {
+            restore(h);
+        }
+        if wait_unminimize {
+            // Wait briefly off the UI thread for `ShowWindowAsync` to clear `IsIconic`,
+            // otherwise `SetForegroundWindow` arrives while the window is still minimized and is ignored.
+            for _ in 0..40 {
+                if !IsIconic(h).as_bool() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        let target = {
+            let p = GetLastActivePopup(h);
+            if !p.0.is_null() && p != h && IsWindow(p).as_bool() && IsWindowVisible(p).as_bool() {
+                p
+            } else {
+                h
+            }
+        };
         let mut pid = 0u32;
-        GetWindowThreadProcessId(h, Some(&mut pid));
+        GetWindowThreadProcessId(target, Some(&mut pid));
         if pid != 0 {
             let _ = AllowSetForegroundWindow(pid);
         }
-        if SetForegroundWindow(h).as_bool() && GetForegroundWindow() == h {
-            raise(h);
+        let _ = AllowSetForegroundWindow(u32::MAX); // ASFW_ANY
+
+        if SetForegroundWindow(target).as_bool() && GetForegroundWindow() == target {
+            raise(target);
             return;
         }
-        if !IsHungAppWindow(h).as_bool() {
-            SwitchToThisWindow(h, true);
-            let _ = SetForegroundWindow(h);
-            if GetForegroundWindow() == h {
-                raise(h);
+
+        if !IsHungAppWindow(target).as_bool() {
+            // Momentary Alt + unassigned VK 0xE8 unlocks Windows foreground lock without opening menus
+            // and without ever calling AttachThreadInput (`H-R1-04`).
+            let alt_held = GetAsyncKeyState(VK_MENU.0 as i32) < 0;
+            if !alt_held {
+                let press = [
+                    activation_key_input(VK_MENU.0, false),
+                    activation_key_input(0xE8, false),
+                    activation_key_input(0xE8, true),
+                ];
+                let _ = SendInput(&press, size_of::<INPUT>() as i32);
+            }
+            let _ = SetForegroundWindow(target);
+            let _ = BringWindowToTop(target);
+            if !alt_held {
+                let release = [activation_key_input(VK_MENU.0, true)];
+                let _ = SendInput(&release, size_of::<INPUT>() as i32);
+            }
+            if GetForegroundWindow() == target {
                 return;
             }
-            let _ = BringWindowToTop(h);
+
+            SwitchToThisWindow(target, true);
+            let _ = SetForegroundWindow(target);
+            if GetForegroundWindow() == target {
+                return;
+            }
+
+            // Final Z-order promotion: lift above normal windows via TOPMOST -> NOTOPMOST so the
+            // clicked app never stays trapped behind another normal app, without leaving it topmost.
+            let was_topmost = (GetWindowLongW(target, GWL_EXSTYLE) & WS_EX_TOPMOST.0 as i32) != 0;
+            if !was_topmost {
+                let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
+                let _ = SetWindowPos(target, HWND_TOPMOST, 0, 0, 0, 0, flags);
+                let _ = SetWindowPos(target, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+                let _ = SetForegroundWindow(target);
+                let _ = BringWindowToTop(target);
+                if GetForegroundWindow() == target {
+                    return;
+                }
+            }
         }
-        raise(h);
-        if GetForegroundWindow() != h {
+
+        raise(target);
+        if GetForegroundWindow() != target {
             let fi = FLASHWINFO {
                 cbSize: size_of::<FLASHWINFO>() as u32,
-                hwnd: h,
+                hwnd: target,
                 dwFlags: FLASHW_CAPTION | FLASHW_TRAY,
                 uCount: 1,
                 dwTimeout: 0,
@@ -651,6 +730,11 @@ pub fn activate(h: HWND) {
             let _ = FlashWindowEx(&fi);
         }
     }
+}
+
+/// Activates `h` immediately on the caller thread (for already-open windows or direct clicks).
+pub fn activate(h: HWND) {
+    activate_with_options(h, false, false);
 }
 
 #[cfg(test)]
