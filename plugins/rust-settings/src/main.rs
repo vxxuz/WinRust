@@ -3,7 +3,7 @@
 // Pages: Display (resolution, refresh rate, scale, orientation, HDR, night light, arrangement of several displays by dragging), Sound (output/input
 // device, volume, mute, volume per app), Power & storage (battery, power plan, drives, disk cleanup), Network (adapters, Wi-Fi on every adapter:
 // radio, connect with a password or 802.1X user name/password, hidden networks, disconnect/forget on right click; mobile hotspot; VPN; proxy), Bluetooth (radio,
-// airplane mode, paired and nearby devices), Apps (installed programs, uninstall), Personalization (including Dock and Right-click menu), About.
+// airplane mode, paired and nearby devices), Apps (installed programs, uninstall), Personalization (including Dock and Right-click menu), Time & date, About.
 // `page` is a name or an ms-settings: address; anything unknown opens the first page. Esc closes, Up/Down change the page.
 // A new resolution or refresh rate is temporary until confirmed: Enter keeps it, Esc or 15 s without a key goes back.
 // Safety: only documented Win32/WinRT calls (the one undocumented piece is the default-device switch of the sound panel, see audio.rs);
@@ -25,6 +25,7 @@ mod menu;
 mod net;
 mod power;
 mod sys;
+mod time;
 mod wifi;
 use std::{
     cell::RefCell,
@@ -138,6 +139,11 @@ enum Op {
     DockSwitcherPerWindow,
     DockLaunchpadStyle,
     DockLanguage,
+    TimeAuto,
+    TimeNtp,
+    TimeZone,
+    TimeSetDate,
+    TimeSetClock,
 }
 
 /// The languages the drop-down offers, in the order it shows them.
@@ -159,7 +165,8 @@ enum Cmd {
     AppsSort,
     BtFiles(&'static str), // fsquirt.exe -send / -receive
     Wallpaper,
-    DockDateTime,
+    OpenPage(usize),
+    TimeSync,
     DockOpenConfig,
     DockRestart,
     DockReset,
@@ -232,6 +239,9 @@ enum Prompt {
     /// The mobile hotspot's network name / password.
     HotName,
     HotPass,
+    /// Manual system date (`YYYY-MM-DD`) and time (`HH:MM[:SS]`).
+    TimeDate,
+    TimeClock,
 }
 thread_local! { static APP: RefCell<App> = RefCell::new(App::default()) }
 
@@ -257,7 +267,7 @@ fn gb(bytes: u64) -> String {
 }
 
 /// Words that select each page, in the order of `pages()`.
-const PAGE_KEYS: [&[&str]; 8] = [
+const PAGE_KEYS: [&[&str]; 9] = [
     &["display"],
     &["sound"],
     &["power", "battery", "storage"],
@@ -265,6 +275,7 @@ const PAGE_KEYS: [&[&str]; 8] = [
     &["bluetooth", "airplane"],
     &["apps"],
     &["personal", "color", "theme", "dock", "macdock", "topbar", "taskbar", "contextmenu", "rightclick"],
+    &["time", "date", "clock", "timezone"],
     &["about"],
 ];
 
@@ -361,6 +372,8 @@ fn listed(op: Op) -> bool {
             | Op::DockSpotlightMode
             | Op::DockLaunchpadStyle
             | Op::DockLanguage
+            | Op::TimeNtp
+            | Op::TimeZone
     ) || (matches!(op, Op::Topology) && display::connected() > 1)
 }
 
@@ -487,6 +500,17 @@ fn choices(op: Op) -> Option<(Vec<String>, Option<usize>)> {
                 dock::LANGUAGES.iter().position(|(c, _)| *c == cur),
             )
         }
+        Op::TimeNtp => {
+            let cur = time::ntp_server();
+            (
+                time::NTP_SERVERS.iter().map(|s| (*s).to_string()).collect(),
+                time::NTP_SERVERS.iter().position(|s| s.eq_ignore_ascii_case(&cur)),
+            )
+        }
+        Op::TimeZone => (
+            time::timezones().iter().map(|(_, d)| d.clone()).collect(),
+            time::current_tz_index(),
+        ),
         _ => return None,
     };
     (!list.0.is_empty()).then_some(list)
@@ -575,6 +599,14 @@ unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
         (Op::DockSpotlightMode, _) => if let Some(&v) = dock::HOTKEY_MODES.get(i) { dock::set_str("SpotlightHotkeyMode", v); },
         (Op::DockLaunchpadStyle, _) => if let Some(&v) = dock::LAUNCHPAD_STYLES.get(i) { dock::set_str("LaunchpadStyle", v); },
         (Op::DockLanguage, _) => if let Some(&(c, _)) = dock::LANGUAGES.get(i) { dock::set_str("Language", c); },
+        (Op::TimeNtp, _) => if let Some(&host) = time::NTP_SERVERS.get(i) {
+            APP.with_borrow_mut(|a| a.msg = Some(t!("Обновление сервера времени…", "Updating time server…", ja: "時刻サーバーを更新しています…", pt: "Atualizando servidor de horário…", zh: "正在更新时间服务器…").into()));
+            time::set_ntp_server(host.to_string(), note);
+        },
+        (Op::TimeZone, _) => {
+            APP.with_borrow_mut(|a| a.msg = Some(t!("Изменение часового пояса…", "Changing time zone…", ja: "タイムゾーンを変更しています…", pt: "Alterando fuso horário…", zh: "正在更改时区…").into()));
+            time::set_timezone(i, note);
+        }
         _ => {}
     }
 }
@@ -594,7 +626,8 @@ fn pick_geom(a: &App, cw: i32, ch: i32) -> Option<(RECT, usize, bool)> {
     let scroll = a.scroll.min(max_scroll(a.pages.get(a.page).map_or(0, |pg| pg.rows.len()), ch * 96 / a.dpi.max(1)));
     let row_top = p(ROWS_TOP + ROW_H * pk.row as i32 - scroll);
     let n = pk.items.len().min(PICK_MAX);
-    let (w, h) = (p(280).min(cr - cl), p(12 + PICK_ROW * n as i32));
+    let max_w = if matches!(pk.op, Op::TimeZone) { 420 } else { 280 };
+    let (w, h) = (p(max_w).min(cr - cl), p(12 + PICK_ROW * n as i32));
     let left = cr - w - p(6);
     let down = row_top + p(ROW_H) + h + p(12) <= ch || row_top - h < p(12);
     let top = if down { row_top + p(ROW_H) - p(2) } else { row_top - h + p(2) };
@@ -662,7 +695,8 @@ const NET_PAGE: usize = 3;
 const BT_PAGE: usize = 4;
 const APPS_PAGE: usize = 5;
 const PERS_PAGE: usize = 6;
-const ABOUT_PAGE: usize = 7;
+const TIME_PAGE: usize = 7;
+const ABOUT_PAGE: usize = 8;
 
 thread_local! { static EXPANDED: RefCell<Option<String>> = const { RefCell::new(None) } } // the adapter whose details show
 thread_local! { static RADIO: std::cell::Cell<Option<(bool, bool)>> = const { std::cell::Cell::new(None) } }
@@ -1079,7 +1113,7 @@ fn dock_rows() -> Vec<Row> {
         Row::Cycle(t!("Формат времени", "Time format", ja: "時刻の形式", pt: "Formato da hora", zh: "时间格式").into(), dock_clock_format_text, Op::DockClockFormat),
         Row::Switch(t!("Показывать секунды", "Show seconds", ja: "秒を表示", pt: "Mostrar segundos", zh: "显示秒").into(), dock_clock_seconds_on, Op::DockClockSeconds),
         Row::Switch(t!("Показывать дату", "Show date", ja: "日付を表示", pt: "Mostrar data", zh: "显示日期").into(), dock_clock_show_date_on, Op::DockClockShowDate),
-        Row::Item(t!("Настройки даты и времени Windows…", "Windows Date & Time settings…", ja: "Windows の日付と時刻の設定…", pt: "Configurações de Data e Hora do Windows…", zh: "Windows 日期和时间设置…").into(), "ms-settings:dateandtime".into(), Cmd::DockDateTime),
+        Row::Item(t!("Настройки даты и времени…", "Date & time settings…", ja: "日付と時刻の設定…", pt: "Configurações de data e hora…", zh: "日期和时间设置…").into(), t!("Дата и время", "Time & date", ja: "日付と時刻", pt: "Data e hora", zh: "日期和时间").into(), Cmd::OpenPage(TIME_PAGE)),
 
         head(t!("Строка меню и дополнения", "Menu Bar & Extras", ja: "メニューバーと追加機能", pt: "Barra de menus e extras", zh: "菜单栏与附加功能")),
         Row::Switch(t!("Строка меню (нужен перезапуск)", "Menu bar (restart required)", ja: "メニューバー (再起動が必要)", pt: "Barra de menus (requer reinício)", zh: "菜单栏（需重启）").into(), dock_menu_bar_on, Op::DockMenuBar),
@@ -1141,6 +1175,30 @@ fn personalization_section_row(arg: &str) -> usize {
     }
 }
 
+fn time_rows() -> Vec<Row> {
+    let head = |s: &str| Row::Header(s.into());
+    vec![
+        head(t!("Дата и время", "Date & time", ja: "日付と時刻", pt: "Data e hora", zh: "日期和时间")),
+        Row::Info(t!("Текущая дата", "Current date", ja: "現在の日付", pt: "Data atual", zh: "当前日期").into(), time::date_text()),
+        Row::Info(t!("Текущее время", "Current time", ja: "現在の時刻", pt: "Hora atual", zh: "当前时间").into(), time::time_text()),
+        Row::Switch(t!("Синхронизировать время автоматически (NTP)", "Set time automatically (NTP)", ja: "時刻を自動的に設定する (NTP)", pt: "Definir horário automaticamente (NTP)", zh: "自动设置时间（NTP）").into(), time::auto_time_on, Op::TimeAuto),
+        Row::Item(t!("Синхронизировать сейчас", "Sync now", ja: "今すぐ同期", pt: "Sincronizar agora", zh: "立即同步").into(), time::ntp_server(), Cmd::TimeSync),
+        Row::Cycle(t!("Сервер времени (NTP)", "Time server (NTP)", ja: "時刻サーバー (NTP)", pt: "Servidor de horário (NTP)", zh: "时间服务器（NTP）").into(), time::ntp_server, Op::TimeNtp),
+
+        head(t!("Часовой пояс", "Time zone", ja: "タイムゾーン", pt: "Fuso horário", zh: "时区")),
+        Row::Cycle(t!("Часовой пояс", "Time zone", ja: "タイムゾーン", pt: "Fuso horário", zh: "时区").into(), time::current_tz_display, Op::TimeZone),
+
+        head(t!("Ручная настройка", "Set date & time manually", ja: "手動で日付と時刻を設定", pt: "Definir data e hora manualmente", zh: "手动设置日期和时间")),
+        Row::Cycle(t!("Изменить дату…", "Change date…", ja: "日付を変更…", pt: "Alterar data…", zh: "更改日期…").into(), time::date_text, Op::TimeSetDate),
+        Row::Cycle(t!("Изменить время…", "Change time…", ja: "時刻を変更…", pt: "Alterar hora…", zh: "更改时间…").into(), time::time_text, Op::TimeSetClock),
+
+        head(t!("Отображение часов (Док и строка меню)", "Clock display (Dock & Menu Bar)", ja: "時計の表示 (ドックとメニューバー)", pt: "Exibição do relógio (Dock e barra)", zh: "时钟显示（程序坞和菜单栏）")),
+        Row::Cycle(t!("Формат времени", "Time format", ja: "時刻の形式", pt: "Formato da hora", zh: "时间格式").into(), dock_clock_format_text, Op::DockClockFormat),
+        Row::Switch(t!("Показывать секунды", "Show seconds", ja: "秒を表示", pt: "Mostrar segundos", zh: "显示秒").into(), dock_clock_seconds_on, Op::DockClockSeconds),
+        Row::Switch(t!("Показывать дату", "Show date", ja: "日付を表示", pt: "Mostrar data", zh: "显示日期").into(), dock_clock_show_date_on, Op::DockClockShowDate),
+    ]
+}
+
 /// The rows of the pages that change by themselves; the others are built once.
 fn dynamic(page: usize, apps: &mut Option<Vec<ext::App>>) -> Option<Vec<Row>> {
     match page {
@@ -1151,6 +1209,7 @@ fn dynamic(page: usize, apps: &mut Option<Vec<ext::App>>) -> Option<Vec<Row>> {
         BT_PAGE => Some(bt_rows()),
         APPS_PAGE => Some(apps_rows(apps.get_or_insert_with(ext::programs))),
         PERS_PAGE => Some(personalization_rows()),
+        TIME_PAGE => Some(time_rows()),
         ABOUT_PAGE => Some(about_rows()),
         _ => None,
     }
@@ -1197,6 +1256,10 @@ fn pages() -> Vec<Page> {
         Page {
             title: t!("Персонализация", "Personalization", ja: "個人用設定", pt: "Personalização", zh: "个性化", es: "Personalización", de: "Personalisierung", fr: "Personnalisation", tr: "Kişiselleştirme", tw: "個人化", ko: "개인 설정").into(),
             rows: personalization_rows(),
+        },
+        Page {
+            title: t!("Дата и время", "Time & date", ja: "日付と時刻", pt: "Data e hora", zh: "日期和时间", es: "Fecha y hora", de: "Datum und Uhrzeit", fr: "Date et heure", tr: "Tarih ve saat", tw: "日期與時間", ko: "날짜 및 시간").into(),
+            rows: time_rows(),
         },
         Page {
             title: t!("О системе", "About", ja: "バージョン情報", pt: "Sobre", zh: "关于", es: "Acerca de", de: "Info", fr: "À propos", tr: "Hakkında", tw: "關於", ko: "정보").into(),
@@ -1334,7 +1397,7 @@ fn theme() -> Theme {
 use winrust_common::style::rgb;
 
 /// Icon and tile colour of each page, in the order of `pages()` (the coloured squares of macOS' System Settings).
-const ICONS: [(&str, u32); 8] = [
+const ICONS: [(&str, u32); 9] = [
     ("\u{E7F4}", rgb(10, 132, 255)),
     ("\u{E767}", rgb(255, 55, 95)),
     ("\u{E7E8}", rgb(48, 209, 88)),
@@ -1342,6 +1405,7 @@ const ICONS: [(&str, u32); 8] = [
     ("\u{E702}", rgb(0, 122, 255)),
     ("\u{E71D}", rgb(255, 159, 10)),
     ("\u{E771}", rgb(191, 90, 242)),
+    ("\u{E823}", rgb(48, 176, 199)),
     ("\u{E946}", rgb(142, 142, 147)),
 ];
 
@@ -1736,6 +1800,8 @@ unsafe fn paint(hwnd: HWND) {
                 let ask = match pr {
                     Prompt::HotName => t!("Имя сети точки доступа (до 32 байт)", "Hotspot network name (up to 32 bytes)", ja: "ホットスポットのネットワーク名 (32 バイトまで)", pt: "Nome da rede do hotspot (até 32 bytes)", zh: "热点网络名称（最多 32 字节）", es: "Nombre de red del punto de acceso (hasta 32 bytes)", de: "Netzwerkname des Hotspots (bis zu 32 Byte)", fr: "Nom du réseau du point d’accès (32 octets maximum)", tr: "Erişim noktası ağ adı (en fazla 32 bayt)", tw: "熱點網路名稱（最多 32 位元組）").into(),
                     Prompt::HotPass => t!("Новый пароль точки доступа (8–63 символа, латиница)", "New hotspot password (8–63 ASCII characters)", ja: "ホットスポットの新しいパスワード (ASCII 8 ～ 63 文字)", pt: "Nova senha do hotspot (8–63 caracteres ASCII)", zh: "新的热点密码（8–63 个 ASCII 字符）", es: "Nueva contraseña del punto de acceso (8–63 caracteres ASCII)", de: "Neues Hotspot-Kennwort (8–63 ASCII-Zeichen)", fr: "Nouveau mot de passe du point d’accès (8 à 63 caractères ASCII)", tr: "Yeni erişim noktası parolası (8-63 ASCII karakter)", tw: "新熱點密碼（8–63 個 ASCII 字元）").into(),
+                    Prompt::TimeDate => t!("Дата в формате ГГГГ-ММ-ДД (напр. 2026-12-26)", "Date as YYYY-MM-DD (e.g. 2026-12-26)", ja: "日付 (YYYY-MM-DD、例: 2026-12-26)", pt: "Data como AAAA-MM-DD (ex. 2026-12-26)", zh: "日期（YYYY-MM-DD，例如 2026-12-26）").into(),
+                    Prompt::TimeClock => t!("Время в формате ЧЧ:ММ или ЧЧ:ММ:СС (24 ч)", "Time as HH:MM or HH:MM:SS (24-hour)", ja: "時刻 (HH:MM または HH:MM:SS、24時間)", pt: "Hora como HH:MM ou HH:MM:SS (24h)", zh: "时间（HH:MM 或 HH:MM:SS，24小时制）").into(),
                     Prompt::Ssid => t!("Имя скрытой сети", "Hidden network name", ja: "非表示のネットワーク名", pt: "Nome da rede oculta", zh: "隐藏网络名称", es: "Nombre de la red oculta", de: "Name des ausgeblendeten Netzwerks", fr: "Nom du réseau masqué", tr: "Gizli ağ adı", tw: "隱藏網路名稱").into(),
                     Prompt::Proxy(false) => t!("Прокси: адрес:порт (пусто: убрать)", "Proxy: host:port (empty: remove)", ja: "プロキシ: ホスト:ポート (空欄で削除)", pt: "Proxy: host:porta (vazio: remover)", zh: "代理：主机:端口（留空：移除）", es: "Proxy: host:puerto (vacío: quitar)", de: "Proxy: Host:Port (leer: entfernen)", fr: "Proxy : hôte :port (vide : supprimer)", tr: "Proxy: sunucu:port (boş bırak: kaldır)", tw: "Proxy：主機:連接埠（留空：移除）").into(),
                     Prompt::Proxy(true) => t!("Адрес скрипта PAC (пусто: убрать)", "PAC script address (empty: remove)", ja: "PAC スクリプトのアドレス (空欄で削除)", pt: "Endereço do script PAC (vazio: remover)", zh: "PAC 脚本地址（留空：移除）", es: "Dirección del script PAC (vacío: quitar)", de: "Adresse des PAC-Skripts (leer: entfernen)", fr: "Adresse du script PAC (vide : supprimer)", tr: "PAC betiği adresi (boş bırak: kaldır)", tw: "PAC 指令碼位址（留空：移除）").into(),
@@ -1922,6 +1988,13 @@ unsafe fn display_or_mute(_hwnd: HWND, op: Op) {
         Op::DockSwitcher => dock::set_bool("AppSwitcher", !dock::get_bool("AppSwitcher", true)),
         Op::DockSwitcherThisScreen => dock::set_bool("SwitcherThisScreen", !dock::get_bool("SwitcherThisScreen", false)),
         Op::DockSwitcherPerWindow => dock::set_bool("SwitcherPerWindow", !dock::get_bool("SwitcherPerWindow", false)),
+        Op::TimeAuto => {
+            let next = !time::auto_time_on().unwrap_or(false);
+            APP.with_borrow_mut(|a| a.msg = Some(t!("Обновление синхронизации времени…", "Updating automatic time sync…", ja: "自動同期を更新しています…", pt: "Atualizando sincronização automática…", zh: "正在更新自动时间同步…").into()));
+            time::set_auto_time(next, note);
+        }
+        Op::TimeSetDate => unsafe { open_prompt(_hwnd, Prompt::TimeDate) },
+        Op::TimeSetClock => unsafe { open_prompt(_hwnd, Prompt::TimeClock) },
         _ => {}
     }
 }
@@ -1987,6 +2060,9 @@ unsafe fn goto(hwnd: HWND, i: usize) {
                 if ext::TEMP_BYTES.load(std::sync::atomic::Ordering::Relaxed) == u64::MAX {
                     ext::measure_temp(ping);
                 }
+            }
+            TIME_PAGE => {
+                SetTimer(hwnd, 2, 1000, None);
             }
             _ => {}
         }
@@ -2071,7 +2147,14 @@ unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                         BY_DATE.fetch_xor(true, std::sync::atomic::Ordering::Relaxed);
                         ping();
                     }
-                    Cmd::DockDateTime => dock::open_datetime_settings(),
+                    Cmd::OpenPage(idx) => {
+                        goto(hwnd, idx);
+                        return;
+                    }
+                    Cmd::TimeSync => {
+                        say(t!("Синхронизация времени…", "Syncing clock…", ja: "時刻を同期しています…", pt: "Sincronizando o relógio…", zh: "正在同步时间…").into());
+                        time::sync_now(note);
+                    }
                     Cmd::DockOpenConfig => dock::open_config_file(),
                     Cmd::DockRestart => {
                         if dock::restart_macdock() {
@@ -2160,6 +2243,8 @@ unsafe fn open_prompt(hwnd: HWND, pr: Prompt) {
             Prompt::EapUser(_) => 64,
             Prompt::HotName => 32,
             Prompt::HotPass => 63,
+            Prompt::TimeDate => 16,
+            Prompt::TimeClock => 12,
             _ => 128,
         };
         let mut rc: RECT = std::mem::zeroed();
@@ -2257,6 +2342,24 @@ unsafe fn submit_prompt(hwnd: HWND) {
             Some(Prompt::HotPass) => {
                 close_prompt(hwnd);
                 hotspot::configure(None, Some(s.clone()), ping);
+            }
+            Some(Prompt::TimeDate) => {
+                if let Some((y, m, d)) = time::parse_date(&s) {
+                    close_prompt(hwnd);
+                    APP.with_borrow_mut(|a| a.msg = Some(t!("Изменение даты…", "Updating date…", ja: "日付を変更しています…", pt: "Alterando data…", zh: "正在更改日期…").into()));
+                    time::set_date(y, m, d, note);
+                } else {
+                    APP.with_borrow_mut(|a| (a.prompt, a.msg) = (Some(Prompt::TimeDate), Some(t!("Введите дату как ГГГГ-ММ-ДД (напр. 2026-12-26)", "Enter date as YYYY-MM-DD (e.g. 2026-12-26)", ja: "YYYY-MM-DD 形式で入力してください", pt: "Digite a data como AAAA-MM-DD", zh: "请按 YYYY-MM-DD 格式输入日期").into())));
+                }
+            }
+            Some(Prompt::TimeClock) => {
+                if let Some((h, m, sec)) = time::parse_time(&s) {
+                    close_prompt(hwnd);
+                    APP.with_borrow_mut(|a| a.msg = Some(t!("Изменение времени…", "Updating time…", ja: "時刻を変更しています…", pt: "Alterando hora…", zh: "正在更改时间…").into()));
+                    time::set_clock(h, m, sec, note);
+                } else {
+                    APP.with_borrow_mut(|a| (a.prompt, a.msg) = (Some(Prompt::TimeClock), Some(t!("Введите время как ЧЧ:ММ или ЧЧ:ММ:СС (00:00–23:59)", "Enter time as HH:MM or HH:MM:SS (00:00–23:59)", ja: "HH:MM または HH:MM:SS 形式で入力してください", pt: "Digite a hora como HH:MM ou HH:MM:SS", zh: "请按 HH:MM 或 HH:MM:SS 格式输入时间").into())));
+                }
             }
             Some(Prompt::EapUser(n)) if s.trim().is_empty() => APP.with_borrow_mut(|a| (a.prompt, a.msg) = (Some(Prompt::EapUser(n)), Some(t!("Введите имя пользователя", "Enter the user name", ja: "ユーザー名を入力してください", pt: "Digite o nome de usuário", zh: "输入用户名", es: "Escribe el nombre de usuario", de: "Benutzernamen eingeben", fr: "Saisissez le nom d’utilisateur", tr: "Kullanıcı adını gir", tw: "請輸入使用者名稱").into()))),
             Some(Prompt::EapUser(n)) => open_prompt(hwnd, Prompt::EapPass(n, s.trim().to_string())),
@@ -2460,7 +2563,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 if page != APPS_PAGE {
                     refresh_page(hwnd); // the pages whose values change by themselves
                 }
-                SetTimer(hwnd, 2, 4000, None);
+                SetTimer(hwnd, 2, if page == TIME_PAGE { 1000 } else { 4000 }, None);
                 0
             }
             WM_TIMER => {
@@ -2691,11 +2794,15 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
 }
 
 fn main() {
-    if std::env::args().nth(1).as_deref() == Some("--nightlight") {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(code) = time::maybe_handle_cli(&args) {
+        std::process::exit(code);
+    }
+    if args.get(1).map(String::as_str) == Some("--nightlight") {
         return ext::night_helper(); // the colour filter's background process, see ext.rs
     }
     // the bar's quick settings tile switches the same filter as the Display page
-    if let [_, cmd, k] = &std::env::args().collect::<Vec<_>>()[..] && cmd == "--nightset" {
+    if let [_, cmd, k] = &args[..] && cmd == "--nightset" {
         return ext::set_night(k.parse().unwrap_or(0));
     }
     audio::init();
@@ -2793,6 +2900,7 @@ mod tests {
         assert_eq!(gb(16 << 30), "16.0 GB");
         assert_eq!((page_for("ms-settings:about"), page_for("more"), page_for("ms-settings:display"), page_for("")), (ABOUT_PAGE, 0, 0, 0));
         assert_eq!((page_for("ms-settings:sound"), page_for("ms-settings:personalization-colors"), page_for("dock"), page_for("rightclick")), (1, PERS_PAGE, PERS_PAGE, PERS_PAGE));
+        assert_eq!((page_for("ms-settings:dateandtime"), page_for("datetime"), page_for("clock"), page_for("timezone")), (TIME_PAGE, TIME_PAGE, TIME_PAGE, TIME_PAGE));
         assert_eq!((page_for("bluetooth"), page_for("apps"), page_for("network")), (BT_PAGE, APPS_PAGE, NET_PAGE));
         assert_eq!((page_for("ms-settings:powersleep"), page_for("ms-settings:storagesense")), (2, 2));
         assert!(personalization_section_row("dock") > 0);

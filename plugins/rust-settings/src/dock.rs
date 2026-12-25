@@ -208,10 +208,6 @@ pub fn nearest_idx(list: &[f64], val: f64) -> usize {
         .unwrap_or(0)
 }
 
-pub fn open_datetime_settings() {
-    winrust_common::settings::open("ms-settings:dateandtime");
-}
-
 pub fn open_config_file() {
     let path = config_path();
     if !path.is_file() {
