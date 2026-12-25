@@ -317,7 +317,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-launcher"
-version = "0.8.5"
+version = "0.8.6"
 dependencies = [
  "embed-resource",
  "minisign-verify",
