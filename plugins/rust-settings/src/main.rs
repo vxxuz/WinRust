@@ -3,7 +3,7 @@
 // Pages: Display (resolution, refresh rate, scale, orientation, HDR, night light, arrangement of several displays by dragging), Sound (output/input
 // device, volume, mute, volume per app), Power & storage (battery, power plan, drives, disk cleanup), Network (adapters, Wi-Fi on every adapter:
 // radio, connect with a password or 802.1X user name/password, hidden networks, disconnect/forget on right click; mobile hotspot; VPN; proxy), Bluetooth (radio,
-// airplane mode, paired and nearby devices), Apps (installed programs, uninstall), Personalization, Dock, Right-click menu, About.
+// airplane mode, paired and nearby devices), Apps (installed programs, uninstall), Personalization (including Dock and Right-click menu), About.
 // `page` is a name or an ms-settings: address; anything unknown opens the first page. Esc closes, Up/Down change the page.
 // A new resolution or refresh rate is temporary until confirmed: Enter keeps it, Esc or 15 s without a key goes back.
 // Safety: only documented Win32/WinRT calls (the one undocumented piece is the default-device switch of the sound panel, see audio.rs);
@@ -257,7 +257,16 @@ fn gb(bytes: u64) -> String {
 }
 
 /// Words that select each page, in the order of `pages()`.
-const PAGE_KEYS: [&[&str]; 10] = [&["display"], &["sound"], &["power", "battery", "storage"], &["network", "wifi", "ethernet"], &["bluetooth", "airplane"], &["apps"], &["personal", "color", "theme"], &["dock", "macdock", "topbar", "taskbar"], &["contextmenu", "rightclick"], &["about"]];
+const PAGE_KEYS: [&[&str]; 8] = [
+    &["display"],
+    &["sound"],
+    &["power", "battery", "storage"],
+    &["network", "wifi", "ethernet"],
+    &["bluetooth", "airplane"],
+    &["apps"],
+    &["personal", "color", "theme", "dock", "macdock", "topbar", "taskbar", "contextmenu", "rightclick"],
+    &["about"],
+];
 
 /// The page a name or an ms-settings: address points at; the first page when nothing matches.
 fn page_for(arg: &str) -> usize {
@@ -652,9 +661,8 @@ fn sleep_text() -> String {
 const NET_PAGE: usize = 3;
 const BT_PAGE: usize = 4;
 const APPS_PAGE: usize = 5;
-const DOCK_PAGE: usize = 7;
-const MENU_PAGE: usize = 8;
-const ABOUT_PAGE: usize = 9;
+const PERS_PAGE: usize = 6;
+const ABOUT_PAGE: usize = 7;
 
 thread_local! { static EXPANDED: RefCell<Option<String>> = const { RefCell::new(None) } } // the adapter whose details show
 thread_local! { static RADIO: std::cell::Cell<Option<(bool, bool)>> = const { std::cell::Cell::new(None) } }
@@ -1047,7 +1055,7 @@ fn dock_switcher_window_on() -> Option<bool> { Some(dock::get_bool("SwitcherPerW
 fn dock_rows() -> Vec<Row> {
     let head = |s: &str| Row::Header(s.into());
     vec![
-        head(t!("Оформление и тема", "Appearance & Theme", ja: "外観とテーマ", pt: "Aparência e tema", zh: "外观与主题")),
+        head(t!("Док — Оформление и тема", "Dock — Appearance & Theme", ja: "ドック — 外観とテーマ", pt: "Dock — Aparência e tema", zh: "程序坞 — 外观与主题")),
         Row::Switch(t!("Светлый режим", "Light mode", ja: "ライトモード", pt: "Modo claro", zh: "浅色模式").into(), dock_light_mode_on, Op::DockLightMode),
         Row::Cycle(t!("Оттенок стекла дока", "Dock glass tint", ja: "ドックのガラス色合い", pt: "Tom de vidro do Dock", zh: "程序坞玻璃色调").into(), dock_tint_text, Op::DockTint),
         Row::Cycle(t!("Цвет оттенка", "Tint color", ja: "ティントカラー", pt: "Cor do tom", zh: "色调颜色").into(), dock_tint_color_text, Op::DockTintColor),
@@ -1101,6 +1109,38 @@ fn dock_rows() -> Vec<Row> {
     ]
 }
 
+fn personalization_base_rows() -> Vec<Row> {
+    let head = |s: &str| Row::Header(s.into());
+    vec![
+        Row::Cycle(t!("Язык интерфейса", "Interface language", ja: "表示言語", pt: "Idioma da interface", zh: "界面语言", es: "Idioma de la interfaz", de: "Sprache der Oberfläche", fr: "Langue de l’interface", tr: "Arayüz dili", tw: "介面語言", ko: "인터페이스 언어").into(), lang_text, Op::UiLang),
+        head(t!("Фон рабочего стола", "Desktop background", ja: "デスクトップの背景", pt: "Plano de fundo", zh: "桌面背景", es: "Fondo de escritorio", de: "Desktophintergrund", fr: "Arrière-plan du bureau", tr: "Masaüstü arka planı", tw: "桌面背景", ko: "바탕 화면 배경")),
+        Row::Item(t!("Выбрать картинку…", "Choose a picture…", ja: "画像を選択…", pt: "Escolher imagem…", zh: "选择图片…", es: "Elegir una imagen…", de: "Bild auswählen …", fr: "Choisir une image…", tr: "Bir resim seç…", tw: "選擇圖片…", ko: "사진 선택…").into(), sys::wallpaper_name(), Cmd::Wallpaper),
+        head(t!("Оформление", "Appearance", ja: "外観", pt: "Aparência", zh: "外观", es: "Apariencia", de: "Darstellung", fr: "Apparence", tr: "Görünüm", tw: "外觀", ko: "모양")),
+        toggle_row(t!("Тёмная тема для приложений", "Dark theme for apps", ja: "アプリのダーク テーマ", pt: "Tema escuro para apps", zh: "应用深色主题", es: "Tema oscuro para las aplicaciones", de: "Dunkles Design für Apps", fr: "Thème sombre pour les applications", tr: "Uygulamalar için koyu tema", tw: "應用程式深色主題", ko: "앱에 어두운 테마 사용"), PERSONALIZE, "AppsUseLightTheme", 0, 1),
+        toggle_row(t!("Тёмная тема для системы", "Dark theme for the system", ja: "システムのダーク テーマ", pt: "Tema escuro para o sistema", zh: "系统深色主题", es: "Tema oscuro para el sistema", de: "Dunkles Design für das System", fr: "Thème sombre pour le système", tr: "Sistem için koyu tema", tw: "系統深色主題", ko: "시스템에 어두운 테마 사용"), PERSONALIZE, "SystemUsesLightTheme", 0, 1),
+        toggle_row(t!("Эффекты прозрачности", "Transparency effects", ja: "透明効果", pt: "Efeitos de transparência", zh: "透明效果", es: "Efectos de transparencia", de: "Transparenzeffekte", fr: "Effets de transparence", tr: "Saydamlık efektleri", tw: "透明效果", ko: "투명 효과"), PERSONALIZE, "EnableTransparency", 1, 1),
+        toggle_row(t!("Акцентный цвет на заголовках окон", "Accent color on title bars", ja: "タイトル バーにアクセント カラーを表示", pt: "Cor de destaque nas barras de título", zh: "标题栏上的强调色", es: "Color de énfasis en las barras de título", de: "Akzentfarbe auf Titelleisten", fr: "Couleur d’accentuation des barres de titre", tr: "Başlık çubuklarında vurgu rengi", tw: "標題列上的輔色"), r"Software\Microsoft\Windows\DWM", "ColorPrevalence", 1, 0),
+    ]
+}
+
+fn personalization_rows() -> Vec<Row> {
+    let mut rows = personalization_base_rows();
+    rows.extend(dock_rows());
+    rows.extend(menu_rows());
+    rows
+}
+
+fn personalization_section_row(arg: &str) -> usize {
+    let a = arg.to_ascii_lowercase();
+    if ["dock", "macdock", "topbar", "taskbar"].iter().any(|k| a.contains(k)) {
+        personalization_base_rows().len()
+    } else if ["contextmenu", "rightclick"].iter().any(|k| a.contains(k)) {
+        personalization_base_rows().len() + dock_rows().len()
+    } else {
+        0
+    }
+}
+
 /// The rows of the pages that change by themselves; the others are built once.
 fn dynamic(page: usize, apps: &mut Option<Vec<ext::App>>) -> Option<Vec<Row>> {
     match page {
@@ -1110,8 +1150,7 @@ fn dynamic(page: usize, apps: &mut Option<Vec<ext::App>>) -> Option<Vec<Row>> {
         NET_PAGE => Some(network_rows()),
         BT_PAGE => Some(bt_rows()),
         APPS_PAGE => Some(apps_rows(apps.get_or_insert_with(ext::programs))),
-        DOCK_PAGE => Some(dock_rows()),
-        MENU_PAGE => Some(menu_rows()),
+        PERS_PAGE => Some(personalization_rows()),
         ABOUT_PAGE => Some(about_rows()),
         _ => None,
     }
@@ -1148,7 +1187,6 @@ fn about_rows() -> Vec<Row> {
 }
 
 fn pages() -> Vec<Page> {
-    let head = |s: &str| Row::Header(s.into());
     vec![
         Page { title: t!("Экран", "Display", ja: "ディスプレイ", pt: "Tela", zh: "显示器", es: "Pantalla", de: "Bildschirm", fr: "Écran", tr: "Ekran", tw: "顯示器", ko: "디스플레이").into(), rows: display_rows() },
         Page { title: t!("Звук", "Sound", ja: "サウンド", pt: "Som", zh: "声音", es: "Sonido", fr: "Son", tr: "Ses", tw: "音效", ko: "소리").into(), rows: sound_rows() },
@@ -1158,19 +1196,8 @@ fn pages() -> Vec<Page> {
         Page { title: t!("Приложения", "Apps", ja: "アプリ", pt: "Apps", zh: "应用", es: "Aplicaciones", fr: "Applications", tr: "Uygulamalar", tw: "應用程式", ko: "앱").into(), rows: vec![] }, // read when the page opens
         Page {
             title: t!("Персонализация", "Personalization", ja: "個人用設定", pt: "Personalização", zh: "个性化", es: "Personalización", de: "Personalisierung", fr: "Personnalisation", tr: "Kişiselleştirme", tw: "個人化", ko: "개인 설정").into(),
-            rows: vec![
-                Row::Cycle(t!("Язык интерфейса", "Interface language", ja: "表示言語", pt: "Idioma da interface", zh: "界面语言", es: "Idioma de la interfaz", de: "Sprache der Oberfläche", fr: "Langue de l’interface", tr: "Arayüz dili", tw: "介面語言", ko: "인터페이스 언어").into(), lang_text, Op::UiLang),
-                head(t!("Фон рабочего стола", "Desktop background", ja: "デスクトップの背景", pt: "Plano de fundo", zh: "桌面背景", es: "Fondo de escritorio", de: "Desktophintergrund", fr: "Arrière-plan du bureau", tr: "Masaüstü arka planı", tw: "桌面背景", ko: "바탕 화면 배경")),
-                Row::Item(t!("Выбрать картинку…", "Choose a picture…", ja: "画像を選択…", pt: "Escolher imagem…", zh: "选择图片…", es: "Elegir una imagen…", de: "Bild auswählen …", fr: "Choisir une image…", tr: "Bir resim seç…", tw: "選擇圖片…", ko: "사진 선택…").into(), sys::wallpaper_name(), Cmd::Wallpaper),
-                head(t!("Оформление", "Appearance", ja: "外観", pt: "Aparência", zh: "外观", es: "Apariencia", de: "Darstellung", fr: "Apparence", tr: "Görünüm", tw: "外觀", ko: "모양")),
-                toggle_row(t!("Тёмная тема для приложений", "Dark theme for apps", ja: "アプリのダーク テーマ", pt: "Tema escuro para apps", zh: "应用深色主题", es: "Tema oscuro para las aplicaciones", de: "Dunkles Design für Apps", fr: "Thème sombre pour les applications", tr: "Uygulamalar için koyu tema", tw: "應用程式深色主題", ko: "앱에 어두운 테마 사용"), PERSONALIZE, "AppsUseLightTheme", 0, 1),
-                toggle_row(t!("Тёмная тема для системы", "Dark theme for the system", ja: "システムのダーク テーマ", pt: "Tema escuro para o sistema", zh: "系统深色主题", es: "Tema oscuro para el sistema", de: "Dunkles Design für das System", fr: "Thème sombre pour le système", tr: "Sistem için koyu tema", tw: "系統深色主題", ko: "시스템에 어두운 테마 사용"), PERSONALIZE, "SystemUsesLightTheme", 0, 1),
-                toggle_row(t!("Эффекты прозрачности", "Transparency effects", ja: "透明効果", pt: "Efeitos de transparência", zh: "透明效果", es: "Efectos de transparencia", de: "Transparenzeffekte", fr: "Effets de transparence", tr: "Saydamlık efektleri", tw: "透明效果", ko: "투명 효과"), PERSONALIZE, "EnableTransparency", 1, 1),
-                toggle_row(t!("Акцентный цвет на заголовках окон", "Accent color on title bars", ja: "タイトル バーにアクセント カラーを表示", pt: "Cor de destaque nas barras de título", zh: "标题栏上的强调色", es: "Color de énfasis en las barras de título", de: "Akzentfarbe auf Titelleisten", fr: "Couleur d’accentuation des barres de titre", tr: "Başlık çubuklarında vurgu rengi", tw: "標題列上的輔色"), r"Software\Microsoft\Windows\DWM", "ColorPrevalence", 1, 0),
-            ],
+            rows: personalization_rows(),
         },
-        Page { title: "Dock".into(), rows: dock_rows() },
-        Page { title: t!("Меню правой кнопки", "Right-click menu", ja: "右クリック メニュー", pt: "Menu do botão direito", zh: "右键菜单", es: "Menú contextual", de: "Kontextmenü", fr: "Menu contextuel", tr: "Sağ tık menüsü", tw: "右鍵選單", ko: "마우스 오른쪽 버튼 메뉴").into(), rows: menu_rows() },
         Page {
             title: t!("О системе", "About", ja: "バージョン情報", pt: "Sobre", zh: "关于", es: "Acerca de", de: "Info", fr: "À propos", tr: "Hakkında", tw: "關於", ko: "정보").into(),
             rows: about_rows(),
@@ -1307,7 +1334,7 @@ fn theme() -> Theme {
 use winrust_common::style::rgb;
 
 /// Icon and tile colour of each page, in the order of `pages()` (the coloured squares of macOS' System Settings).
-const ICONS: [(&str, u32); 10] = [
+const ICONS: [(&str, u32); 8] = [
     ("\u{E7F4}", rgb(10, 132, 255)),
     ("\u{E767}", rgb(255, 55, 95)),
     ("\u{E7E8}", rgb(48, 209, 88)),
@@ -1315,8 +1342,6 @@ const ICONS: [(&str, u32); 10] = [
     ("\u{E702}", rgb(0, 122, 255)),
     ("\u{E71D}", rgb(255, 159, 10)),
     ("\u{E771}", rgb(191, 90, 242)),
-    ("\u{E700}", rgb(94, 92, 230)),
-    ("\u{E8FD}", rgb(255, 159, 10)),
     ("\u{E946}", rgb(142, 142, 147)),
 ];
 
@@ -2680,7 +2705,8 @@ fn main() {
         windows_sys::Win32::Graphics::GdiPlus::GdiplusStartup(&mut token, &input, null_mut()); // for the smooth rounded shapes
         SetProcessDPIAware();
         let dpi = GetDpiForSystem() as i32;
-        let start = std::env::args().nth(1).map_or(0, |a| page_for(&a));
+        let arg = std::env::args().nth(1);
+        let start = arg.as_deref().map_or(0, page_for);
         let (pg, lay) = (pages(), display::layout()); // read before the borrow: COM calls inside can run the window procedure
         APP.with_borrow_mut(|a| (a.pages, a.page, a.dpi, a.layout) = (pg, start, dpi, lay));
         refresh_fonts();
@@ -2692,6 +2718,13 @@ fn main() {
         MAIN.store(hwnd as isize, std::sync::atomic::Ordering::Relaxed);
         wifi::watch(hwnd);
         goto(hwnd, start); // reads the page fresh and starts what it needs (a Wi-Fi scan, the Bluetooth lists)
+        if let Some(a) = arg.as_deref() {
+            let section_row = personalization_section_row(a);
+            if start == PERS_PAGE && section_row > 0 {
+                clamp_scroll(hwnd, section_row as i32 * ROW_H);
+                InvalidateRect(hwnd, null(), 0);
+            }
+        }
         SetTimer(hwnd, 2, 4000, None);
         let mut m: MSG = std::mem::zeroed();
         while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
@@ -2758,9 +2791,11 @@ mod tests {
         assert_eq!(os_name("Windows 10 Pro", 26100), "Windows 11 Pro");
         assert_eq!(os_name("Windows 10 Pro", 19045), "Windows 10 Pro");
         assert_eq!(gb(16 << 30), "16.0 GB");
-        assert_eq!((page_for("ms-settings:about"), page_for("more"), page_for("ms-settings:display"), page_for("")), (9, 0, 0, 0));
-        assert_eq!((page_for("ms-settings:sound"), page_for("ms-settings:personalization-colors"), page_for("dock")), (1, 6, DOCK_PAGE));
+        assert_eq!((page_for("ms-settings:about"), page_for("more"), page_for("ms-settings:display"), page_for("")), (ABOUT_PAGE, 0, 0, 0));
+        assert_eq!((page_for("ms-settings:sound"), page_for("ms-settings:personalization-colors"), page_for("dock"), page_for("rightclick")), (1, PERS_PAGE, PERS_PAGE, PERS_PAGE));
         assert_eq!((page_for("bluetooth"), page_for("apps"), page_for("network")), (BT_PAGE, APPS_PAGE, NET_PAGE));
         assert_eq!((page_for("ms-settings:powersleep"), page_for("ms-settings:storagesense")), (2, 2));
+        assert!(personalization_section_row("dock") > 0);
+        assert!(personalization_section_row("rightclick") > personalization_section_row("dock"));
     }
 }
