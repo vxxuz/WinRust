@@ -1,7 +1,7 @@
 //! Interface language: English (the source strings), Indonesian or Simplified Chinese. Strings stay English in the code and go
 //! through `t` where they are shown; anything missing from the table shows in English.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Lang {
@@ -14,6 +14,25 @@ pub enum Lang {
 pub const LANGUAGES: &[(&str, &str)] = &[("auto", "Auto"), ("en", "English"), ("id", "Indonesia"), ("zh-CN", "简体中文")];
 
 static LANG: AtomicU8 = AtomicU8::new(0);
+/// Clock format override: 0 = Auto (Windows), 1 = 24-hour, 2 = 12-hour.
+static CLOCK_FMT: AtomicU8 = AtomicU8::new(0);
+static CLOCK_SECS: AtomicBool = AtomicBool::new(false);
+static CLOCK_DATE: AtomicBool = AtomicBool::new(true);
+
+pub fn set_clock_options(fmt: &str, show_seconds: bool, show_date: bool) {
+    let code = match fmt {
+        "24h" => 1,
+        "12h" => 2,
+        _ => 0,
+    };
+    CLOCK_FMT.store(code, Ordering::Relaxed);
+    CLOCK_SECS.store(show_seconds, Ordering::Relaxed);
+    CLOCK_DATE.store(show_date, Ordering::Relaxed);
+}
+
+pub fn clock_show_date() -> bool {
+    CLOCK_DATE.load(Ordering::Relaxed)
+}
 
 /// Config value ("auto", "en", "id", "zh-CN") → the language to show. Auto follows the Windows display language.
 pub fn resolve(setting: &str) -> Lang {
@@ -120,6 +139,15 @@ fn id(s: &str) -> Option<&'static str> {
         "Looking for displays…" => "Mencari layar…",
         "This display's brightness can't be changed from Windows (DDC/CI is off or unsupported)." => "Kecerahan layar ini tidak bisa diatur dari Windows (DDC/CI mati atau tidak didukung).",
         "Dark Mode" => "Mode Gelap",
+        "Light Mode" => "Mode Terang",
+        "Bright light interface for Dock, menu bar & settings" => "Tampilan terang untuk Dock, menu bar & pengaturan",
+        "CLOCK & TIME" => "JAM & WAKTU",
+        "Time format" => "Format waktu",
+        "24-hour" => "24 jam",
+        "12-hour" => "12 jam",
+        "Show seconds" => "Tampilkan detik",
+        "Show date" => "Tampilkan tanggal",
+        "System date & time" => "Tanggal & waktu sistem",
         "Display Settings…" => "Pengaturan Layar…",
         "Sound Settings…" => "Pengaturan Suara…",
         "Power Settings…" => "Pengaturan Daya…",
@@ -1304,9 +1332,18 @@ mod tests {
     }
 }
 
-/// The time as Windows is set to show it (Region > short time): 12- or 24-hour, a leading zero or not, and the
-/// AM/PM marker before or after (#21: the clock was always 24-hour). Read each time, so a change applies at once.
+/// The time formatted per MacDock's clock options (or Windows Region > short time when `auto`).
 pub fn hm(hour: u16, minute: u16) -> String {
+    format_time_now(hour, minute, 0, false)
+}
+
+/// The time formatted per MacDock's clock options, including seconds when `ClockSeconds` is enabled.
+pub fn hms(hour: u16, minute: u16, second: u16) -> String {
+    format_time_now(hour, minute, second, CLOCK_SECS.load(Ordering::Relaxed))
+}
+
+fn format_time_now(hour: u16, minute: u16, second: u16, show_seconds: bool) -> String {
+    let fmt = CLOCK_FMT.load(Ordering::Relaxed);
     #[cfg(windows)]
     {
         fn locale(kind: u32) -> String {
@@ -1317,20 +1354,47 @@ pub fn hm(hour: u16, minute: u16) -> String {
         const LOCALE_SSHORTTIME: u32 = 0x79;
         const LOCALE_S1159: u32 = 0x28;
         const LOCALE_S2359: u32 = 0x29;
-        format_hm(&locale(LOCALE_SSHORTTIME), hour, minute, || locale(if hour < 12 { LOCALE_S1159 } else { LOCALE_S2359 }))
+        let pattern = match fmt {
+            1 => "HH:mm".to_string(),
+            2 => "h:mm tt".to_string(),
+            _ => locale(LOCALE_SSHORTTIME),
+        };
+        format_hms(&pattern, hour, minute, second, show_seconds, || {
+            let m = locale(if hour < 12 { LOCALE_S1159 } else { LOCALE_S2359 });
+            if m.trim().is_empty() && fmt == 2 {
+                if hour < 12 { "AM".into() } else { "PM".into() }
+            } else {
+                m
+            }
+        })
     }
     #[cfg(not(windows))]
     {
-        format_hm("HH:mm", hour, minute, || if hour < 12 { "AM".into() } else { "PM".into() })
+        let pattern = match fmt {
+            1 => "HH:mm",
+            2 => "h:mm tt",
+            _ => "HH:mm",
+        };
+        format_hms(pattern, hour, minute, second, show_seconds, || if hour < 12 { "AM".into() } else { "PM".into() })
     }
 }
 
 /// `hm` for a given short-time pattern ("h:mm tt", "HH:mm", "tt h:mm"...); `mark` gives the AM/PM text.
+#[cfg_attr(not(test), allow(dead_code))]
 fn format_hm(pattern: &str, hour: u16, minute: u16, mark: impl FnOnce() -> String) -> String {
+    format_hms(pattern, hour, minute, 0, false, mark)
+}
+
+fn format_hms(pattern: &str, hour: u16, minute: u16, second: u16, show_seconds: bool, mark: impl FnOnce() -> String) -> String {
     let twelve = pattern.contains('h') && !pattern.contains('H');
     let pad = pattern.contains(if twelve { "hh" } else { "HH" }) || pattern.is_empty();
     let h = if twelve { (hour + 11) % 12 + 1 } else { hour };
-    let t = if pad { format!("{h:02}:{minute:02}") } else { format!("{h}:{minute:02}") };
+    let t = match (pad, show_seconds) {
+        (true, true) => format!("{h:02}:{minute:02}:{second:02}"),
+        (false, true) => format!("{h}:{minute:02}:{second:02}"),
+        (true, false) => format!("{h:02}:{minute:02}"),
+        (false, false) => format!("{h}:{minute:02}"),
+    };
     if !twelve {
         return t;
     }

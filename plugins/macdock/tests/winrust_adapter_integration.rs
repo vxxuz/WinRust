@@ -402,9 +402,15 @@ fn t_prg4_sa4_island_disk_drive_and_v3_defaults_contract() {
 
     let cfg = Config::default();
     assert_eq!(cfg.island_disk_drive, None);
+    assert!(cfg.auto_hide);
+    assert_eq!(cfg.auto_hide_mode, macdock_winrust::config::AutoHideMode::Always);
+    assert!(!cfg.light_mode);
+    assert_eq!(cfg.clock_format, "auto");
+    assert!(!cfg.clock_seconds);
+    assert!(cfg.clock_show_date);
     let obj = cfg.to_json_value();
     let map = obj.as_object().expect("config JSON object");
-    assert_eq!(map.len(), 44, "v3 Config must serialize exactly 44 public fields");
+    assert_eq!(map.len(), 49, "v3 Config must serialize exactly 49 public fields");
     assert_eq!(map.get("IslandDiskDrive"), Some(&Value::Null));
 
     assert_eq!(sanitize_drive_letter("d"), Some('D'));

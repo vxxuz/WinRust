@@ -880,7 +880,9 @@ impl Dock {
             self.drawn.clear();
             self.wake();
         }
-        if (&old.dock_tint, &old.dock_tint_color, old.dock_tint_strength) != (&self.cfg.dock_tint, &self.cfg.dock_tint_color, self.cfg.dock_tint_strength) {
+        if (&old.dock_tint, &old.dock_tint_color, old.dock_tint_strength, old.light_mode)
+            != (&self.cfg.dock_tint, &self.cfg.dock_tint_color, self.cfg.dock_tint_strength, self.cfg.light_mode)
+        {
             self.drawn.clear();
             self.wake();
         }
@@ -2833,6 +2835,7 @@ impl Dock {
             let cy = ((plate_bottom - 3.5 + slide) * dpi).round() as i32;
             let r = (3.0 * dpi).round().max(1.0) as i32;
             let fb_plate = used_liquid_fallback_42.then_some(vt::COLOR_DOCK_FALLBACK_LIQUID_LIGHT);
+            let effective_dark = if self.cfg.light_mode { false } else { self.system_dark };
             for it in self.items.iter_mut().filter(|i| i.size >= 0.5) {
                 let cx = ((it.x + it.size / 2.0) * dpi).round() as i32;
                 let dark = if is_hc_dark {
@@ -2849,7 +2852,7 @@ impl Dock {
                         fb_plate,
                     )
                 } else {
-                    dot_dark_on(px, w, h, cx, cy, r, it.dot_dark).unwrap_or(!self.system_dark)
+                    dot_dark_on(px, w, h, cx, cy, r, it.dot_dark).unwrap_or(!effective_dark)
                 };
                 if dark != it.dot_dark {
                     it.dot_dark = dark;

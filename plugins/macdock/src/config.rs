@@ -7,9 +7,9 @@ use serde_json::{json, Map, Value};
 #[repr(u8)]
 pub enum AutoHideMode {
     /// Dock stays always visible and reserves its desktop work-area strip.
-    #[default]
     Off = 0,
     /// Dock hides whenever the pointer leaves it and peeks at the bottom edge trigger.
+    #[default]
     Always = 1,
     /// Dock stays visible unless the active foreground window overlaps the dock strip.
     Smart = 2,
@@ -155,12 +155,22 @@ pub struct Config {
     pub spotlight_hotkey_mode: String,
     /// Optional fixed drive letter persisted for Dynamic Island Hardware Monitor (`"IslandDiskDrive"`, ASCII `A..=Z`; `None` -> `C:`).
     pub island_disk_drive: Option<char>,
+    /// Light mode appearance for MacDock UI (Settings window, light dock glass, light menu bar).
+    pub light_mode: bool,
+    /// Clock time format: "auto" (follow Windows), "24h", or "12h".
+    pub clock_format: String,
+    /// Show seconds in the menu bar / Dynamic Island clock (e.g. 14:05:32).
+    pub clock_seconds: bool,
+    /// Show the date next to the clock in the menu bar / Dynamic Island.
+    pub clock_show_date: bool,
     /// Keys we don't know (written by a newer build) survive a save.
     extra: Map<String, Value>,
 }
 
 /// Supported language codes (pure Rust so `config` compiles cleanly on Linux & Windows tests).
 pub const SUPPORTED_LANGUAGES: [&str; 4] = ["auto", "en", "id", "zh-CN"];
+/// Supported clock format modes in Settings.
+pub const CLOCK_FORMATS: [&str; 3] = ["auto", "24h", "12h"];
 
 /// Allowed ranges (min, max) of the numeric settings.
 pub const ICON_SIZE: (f64, f64) = (16.0, 128.0);
@@ -238,6 +248,9 @@ impl Config {
             .island_disk_drive
             .map(|c| c.to_ascii_uppercase())
             .filter(|c| c.is_ascii_uppercase());
+        if !CLOCK_FORMATS.contains(&self.clock_format.as_str()) {
+            self.clock_format = "auto".into();
+        }
     }
 
     /// Resets all appearance, behavior, hotkey, and privacy settings to safe WinRust defaults
@@ -323,8 +336,12 @@ impl Config {
     pub fn dock_tint_rgba(&self, system_dark: bool) -> Option<(u8, u8, u8, u8)> {
         const DARK: (u8, u8, u8) = (36, 31, 28);
         const LIGHT: (u8, u8, u8) = (249, 247, 245);
+        let effective_dark = if self.light_mode { false } else { system_dark };
+        if self.light_mode && self.dock_tint == "none" {
+            return Some((LIGHT.0, LIGHT.1, LIGHT.2, 115));
+        }
         let rgb = match self.dock_tint.as_str() {
-            "auto" => if system_dark { DARK } else { LIGHT },
+            "auto" => if effective_dark { DARK } else { LIGHT },
             "dark" => DARK,
             "light" => LIGHT,
             "color" => tint_rgb(&self.dock_tint_color)?,
@@ -374,8 +391,8 @@ impl Default for Config {
             menu_bar: true,
             genie: true,
             icon_tiles: true,
-            auto_hide: false,
-            auto_hide_mode: AutoHideMode::Off,
+            auto_hide: true,
+            auto_hide_mode: AutoHideMode::Always,
             badges: true,
             tray_icons: true,
             menu_bar_solid: false,
@@ -411,6 +428,10 @@ impl Default for Config {
             launchpad_style: "apps".into(),
             spotlight_hotkey_mode: "auto".into(),
             island_disk_drive: None,
+            light_mode: false,
+            clock_format: "auto".into(),
+            clock_seconds: false,
+            clock_show_date: true,
             extra: Map::new(),
         }
     }
@@ -498,6 +519,9 @@ impl Config {
         b("DockLiquidGlass", &mut c.live_glass);
         b("LiveGlass", &mut c.live_glass);
         b("LaunchBounce", &mut c.launch_bounce);
+        b("LightMode", &mut c.light_mode);
+        b("ClockSeconds", &mut c.clock_seconds);
+        b("ClockShowDate", &mut c.clock_show_date);
         if let Some(raw_mode) = v.remove("AutoHideMode") {
             if let Some(mode) = AutoHideMode::from_json(&raw_mode) {
                 c.set_auto_hide_mode(mode);
@@ -550,6 +574,11 @@ impl Config {
         }
         if let Some(val) = v.remove("IslandDiskDrive") {
             c.island_disk_drive = val.as_str().and_then(sanitize_drive_letter);
+        }
+        if let Some(cf) = v.remove("ClockFormat").and_then(|x| x.as_str().map(String::from)) {
+            if CLOCK_FORMATS.contains(&cf.as_str()) {
+                c.clock_format = cf;
+            }
         }
         if let Some(Value::Array(r)) = v.remove("Recent") {
             c.recent = r.into_iter().filter(|x| x.get("Key").and_then(|k| k.as_str()).is_some()).collect();
@@ -644,6 +673,10 @@ impl Config {
         m.insert("DockGap".into(), json!(self.dock_gap));
         m.insert("MenuBarSolidWhenMaximized".into(), json!(self.menu_bar_solid));
         m.insert("SpotlightHotkeyMode".into(), json!(self.spotlight_hotkey_mode));
+        m.insert("LightMode".into(), json!(self.light_mode));
+        m.insert("ClockFormat".into(), json!(self.clock_format));
+        m.insert("ClockSeconds".into(), json!(self.clock_seconds));
+        m.insert("ClockShowDate".into(), json!(self.clock_show_date));
         match self.island_disk_drive.filter(|c| c.is_ascii_uppercase()) {
             Some(ch) => {
                 m.insert("IslandDiskDrive".into(), json!(ch.to_string()));
@@ -807,10 +840,14 @@ mod tests {
     fn legacy_seasonal_and_snow_pruned_with_45_field_schema() {
         let default_obj = Config::default().to_value();
         let default_map = default_obj.as_object().expect("Config serializes to JSON object");
-        // 45 serialized public fields (incl. v3.1.0 AutoHideMode) + 1 private `extra` map = 46 Config struct fields.
-        assert_eq!(default_map.len(), 45);
-        assert_eq!(default_map.get("AutoHide"), Some(&json!(false)));
-        assert_eq!(default_map.get("AutoHideMode"), Some(&json!("Off")));
+        // 49 serialized public fields (incl. AutoHideMode, LightMode, ClockFormat, ClockSeconds, ClockShowDate) + 1 private `extra` map.
+        assert_eq!(default_map.len(), 49);
+        assert_eq!(default_map.get("AutoHide"), Some(&json!(true)));
+        assert_eq!(default_map.get("AutoHideMode"), Some(&json!("Always")));
+        assert_eq!(default_map.get("LightMode"), Some(&json!(false)));
+        assert_eq!(default_map.get("ClockFormat"), Some(&json!("auto")));
+        assert_eq!(default_map.get("ClockSeconds"), Some(&json!(false)));
+        assert_eq!(default_map.get("ClockShowDate"), Some(&json!(true)));
         assert!(!default_map.contains_key("Seasonal"));
         assert!(!default_map.contains_key("Snow"));
 
@@ -905,10 +942,16 @@ mod tests {
 
     #[test]
     fn auto_hide_mode_round_trip_and_legacy_migration() {
-        // Default is Off
+        // Default is Always (auto-hide ON by default)
         let def = Config::default();
-        assert_eq!(def.auto_hide_mode, AutoHideMode::Off);
-        assert!(!def.auto_hide);
+        assert_eq!(def.auto_hide_mode, AutoHideMode::Always);
+        assert!(def.auto_hide);
+
+        // Legacy JSON with only AutoHide: false migrates to Off
+        let legacy_off = Config::from_value(Some(json!({ "AutoHide": false, "AppsInDock": true }))).unwrap();
+        assert_eq!(legacy_off.auto_hide_mode, AutoHideMode::Off);
+        assert!(!legacy_off.auto_hide);
+        assert_eq!(legacy_off.to_value()["AutoHideMode"], json!("Off"));
 
         // Legacy JSON with only AutoHide: true migrates to Always
         let legacy_on = Config::from_value(Some(json!({ "AutoHide": true, "AppsInDock": true }))).unwrap();
@@ -934,6 +977,8 @@ mod tests {
 
         // Direct legacy bool toggle stays coherent via effective_auto_hide_mode & invariants
         let mut cfg = Config::default();
+        cfg.set_auto_hide_mode(AutoHideMode::Off);
+        assert!(!cfg.auto_hide);
         cfg.auto_hide = true;
         assert_eq!(cfg.effective_auto_hide_mode(), AutoHideMode::Always);
         cfg.enforce_winrust_safety_invariants();

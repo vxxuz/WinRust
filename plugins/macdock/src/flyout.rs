@@ -612,6 +612,14 @@ pub trait Content {
     fn padding(&self) -> (f32, f32) {
         (14.0, 14.0)
     }
+    /// Optional panel background fill override (e.g. Light Mode in Settings).
+    fn panel_fill(&self) -> Option<(u8, u8, u8, u8)> {
+        None
+    }
+    /// Optional panel border rim override (e.g. Light Mode in Settings).
+    fn panel_rim(&self) -> Option<(u8, u8, u8, u8)> {
+        None
+    }
     /// Paint everything; return the content height.
     fn draw(&mut self, ui: &mut Ui) -> f32;
     /// Screen coordinates of the lower-left corner of the clicked control, for anchored menus.
@@ -1501,13 +1509,13 @@ impl Flyout {
             clear.blend_mode = tiny_skia::BlendMode::Clear;
             pm.fill_path(&path, &clear, FillRule::Winding, Transform::identity(), None);
             let mut paint = Paint::default();
-            paint.set_color(rgba(PANEL_FILL));
+            paint.set_color(rgba(self.content.panel_fill().unwrap_or(PANEL_FILL)));
             paint.anti_alias = true;
             pm.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
         }
         if let Some(p) = gfx::rrect(MARGIN * s + 0.5 * s, MARGIN * s + 0.5 * s, w * s - s, panel_h * s - s, (PANEL_R - 0.5) * s) {
             let mut paint = Paint::default();
-            paint.set_color(rgba(PANEL_RIM));
+            paint.set_color(rgba(self.content.panel_rim().unwrap_or(PANEL_RIM)));
             paint.anti_alias = true;
             pm.stroke_path(&p, &paint, &Stroke { width: s, ..Default::default() }, Transform::identity(), None);
         }

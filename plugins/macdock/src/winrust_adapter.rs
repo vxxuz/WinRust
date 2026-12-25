@@ -1499,6 +1499,53 @@ pub fn wm_style_changed() -> u32 {
     }
 }
 
+/// Returns the registered Win32 message ID for `"MacDockConfigChanged"` (live reload from WinRust Settings Dock tab).
+pub fn wm_config_changed() -> u32 {
+    static MSG_ID: AtomicU32 = AtomicU32::new(0);
+    let cur = MSG_ID.load(Ordering::Relaxed);
+    if cur != 0 {
+        return cur;
+    }
+    #[cfg(windows)]
+    let id = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW(windows::core::w!("MacDockConfigChanged"))
+    };
+    #[cfg(not(windows))]
+    let id = 0xC104;
+    MSG_ID.store(id, Ordering::Relaxed);
+    id
+}
+
+/// Launches WinRust Settings directly on the `"dock"` tab if `rust-settings.exe` is installed.
+/// Returns `true` if `rust-settings.exe dock` was launched, `false` to fall back to the embedded settings window.
+pub fn open_rust_settings_dock() -> bool {
+    #[cfg(windows)]
+    {
+        let mut candidates = Vec::new();
+        if let Some(pf) = std::env::var_os("ProgramFiles") {
+            candidates.push(PathBuf::from(pf).join("rust-settings").join("rust-settings.exe"));
+        }
+        if let Ok(me) = std::env::current_exe() {
+            if let Some(dir) = me.parent() {
+                candidates.push(dir.join("rust-settings.exe"));
+            }
+        }
+        for exe in candidates {
+            if exe.is_file() {
+                let target = exe.to_string_lossy().into_owned();
+                if launch_deelevated(&target, Some("dock")) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// Returns the registered Win32 message ID for `"WinRustDumpTrace"` (`--dump-trace` IPC).
 pub fn wm_dump_trace() -> u32 {
     static MSG_ID: AtomicU32 = AtomicU32::new(0);
@@ -1799,7 +1846,7 @@ mod win32 {
         }
         unsafe {
             let tb_created = RegisterWindowMessageW(w!("TaskbarCreated"));
-            for msg in [wm_style_changed(), wm_open_bar_settings(), wm_dump_trace(), tb_created] {
+            for msg in [wm_style_changed(), wm_open_bar_settings(), wm_config_changed(), wm_dump_trace(), tb_created] {
                 if msg != 0 {
                     let _ = ChangeWindowMessageFilterEx(hwnd, msg, MSGFLT_ALLOW, None);
                 }

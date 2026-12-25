@@ -80,6 +80,14 @@ pub enum Key {
     MenuBarSolid,
     /// WinRust Spotlight hotkey mode (`0` auto, `1` alt_space, `2` ctrl_alt_space, `3` disabled).
     SpotlightHotkeyMode,
+    /// Bright Light Mode appearance for MacDock UI (Settings, Dock glass, Menu Bar).
+    LightMode,
+    /// Clock format (`0` auto, `1` 24-hour, `2` 12-hour).
+    ClockFormat,
+    /// Show seconds in the clock (`14:05:32`).
+    ClockSeconds,
+    /// Show date alongside the clock.
+    ClockShowDate,
 }
 
 pub enum Change {
@@ -90,6 +98,7 @@ pub enum Change {
     ResetAll,
     Restart,
     OpenConfig,
+    OpenDateTime,
     Open,
     /// Opens Edit Widgets with tile index (`usize::MAX` for none).
     EditWidgets(usize),
@@ -156,11 +165,13 @@ const STYLES: [&str; 2] = ["apps", "classic"];
 const STYLE_NAMES: [&str; 2] = ["Apps window", "Full screen"];
 const TINT_NAMES: [&str; 5] = ["None", "Auto", "Dark", "Light", "Colour"];
 const HOTKEY_MODE_NAMES: [&str; 4] = ["Auto", "Alt+Space", "Ctrl+Alt+Space", "Disabled"];
-const CHOICES: [Key; 4] = [
+const CLOCK_FORMAT_NAMES: [&str; 3] = ["Auto", "24-hour", "12-hour"];
+const CHOICES: [Key; 5] = [
     Key::LaunchpadStyle,
     Key::DockTint,
     Key::DockTintColor,
     Key::SpotlightHotkeyMode,
+    Key::ClockFormat,
 ];
 const TINT_CUSTOM: usize = 5;
 const CUSTOM_RGB: f64 = 1000.0;
@@ -200,6 +211,7 @@ const ID_MIN: u32 = 111;
 const ID_ZOOM: u32 = 112;
 const ID_LANGUAGE: u32 = 113;
 const ID_FONT: u32 = 114;
+const ID_DATETIME: u32 = 115;
 const ID_PANE: u32 = 120; // 120..124
 const ID_CHOICE: u32 = 200; // 200 + 10 * choice_row + option
 
@@ -212,7 +224,7 @@ const PANES: [(&str, char); 5] = [
     ("Language & Font", '\u{E774}'),
 ];
 
-const ALL: [Key; 38] = [
+const ALL: [Key; 42] = [
     Key::IconSize,
     Key::Magnify,
     Key::AutoHide,
@@ -251,6 +263,10 @@ const ALL: [Key; 38] = [
     Key::DockGap,
     Key::MenuBarSolid,
     Key::SpotlightHotkeyMode,
+    Key::LightMode,
+    Key::ClockFormat,
+    Key::ClockSeconds,
+    Key::ClockShowDate,
 ];
 
 fn id_of(k: Key) -> u32 {
@@ -395,6 +411,16 @@ pub fn apply_with_win10(c: &mut Config, k: Key, v: f64, win10_fallback: bool) ->
             c.spotlight_hotkey_mode = next.into();
             return changed;
         }
+        Key::ClockFormat => {
+            let idx = (v.round().max(0.0) as usize).min(config::CLOCK_FORMATS.len() - 1);
+            let next = config::CLOCK_FORMATS[idx];
+            let changed = c.clock_format != next;
+            c.clock_format = next.into();
+            return changed;
+        }
+        Key::LightMode => Some(&mut c.light_mode),
+        Key::ClockSeconds => Some(&mut c.clock_seconds),
+        Key::ClockShowDate => Some(&mut c.clock_show_date),
         Key::LiveGlass => {
             if win10_fallback {
                 let changed = c.live_glass;
@@ -539,6 +565,13 @@ fn value_of(c: &Config, k: Key) -> f64 {
         Key::SpotlightHotkeyMode => {
             SpotlightHotkeyMode::parse(&c.spotlight_hotkey_mode).index() as f64
         }
+        Key::ClockFormat => config::CLOCK_FORMATS
+            .iter()
+            .position(|&f| f == c.clock_format)
+            .unwrap_or(0) as f64,
+        Key::LightMode => b(c.light_mode),
+        Key::ClockSeconds => b(c.clock_seconds),
+        Key::ClockShowDate => b(c.clock_show_date),
         Key::AutoHide => b(c.auto_hide),
         Key::Recents => b(c.show_recents),
         Key::WindowFan => b(c.window_fan),
@@ -829,6 +862,7 @@ impl Settings {
                     id_of(Key::MenuBar),
                     id_of(Key::SecondaryDocks),
                     id_of(Key::ReduceMotion),
+                    id_of(Key::LightMode),
                     ID_RESET_ALL,
                     ID_CONFIG,
                 ]);
@@ -877,6 +911,10 @@ impl Settings {
                     ID_LANGUAGE,
                     ID_FONT,
                     ID_CHOICE + 10 * choice_row_index(Key::LaunchpadStyle),
+                    ID_CHOICE + 10 * choice_row_index(Key::ClockFormat),
+                    id_of(Key::ClockSeconds),
+                    id_of(Key::ClockShowDate),
+                    ID_DATETIME,
                     ID_RESET_ALL,
                     ID_CONFIG,
                 ]);
@@ -931,6 +969,12 @@ impl Settings {
             let cur = self.value(Key::LaunchpadStyle).round() as i32;
             let next = (cur + delta).clamp(0, (STYLES.len() - 1) as i32) as f64;
             self.set(Key::LaunchpadStyle, next, true);
+            return true;
+        }
+        if id == ID_CHOICE + 10 * choice_row_index(Key::ClockFormat) {
+            let cur = self.value(Key::ClockFormat).round() as i32;
+            let next = (cur + delta).clamp(0, (config::CLOCK_FORMATS.len() - 1) as i32) as f64;
+            self.set(Key::ClockFormat, next, true);
             return true;
         }
         false
@@ -1312,23 +1356,21 @@ impl Settings {
             }
         }
         ui.fill(542.0, 422.0, 1.0, 152.0, 0.0, white(0x1A));
-        let right_toggles: [(Key, &str, &str); 3] = [
+        let right_toggles: [(Key, &str, &str); 4] = [
             (Key::MenuBar, t("Menu Bar"), t("Top 30 DIP bar · requires restart")),
             (Key::SecondaryDocks, t("Secondary Docks"), t("Show dock on extra monitors")),
             (Key::ReduceMotion, t("Reduce Motion"), t("WCAG motion cap (0ms / 150ms)")),
+            (Key::LightMode, t("Light Mode"), t("Bright light interface for Dock, menu bar & settings")),
         ];
         for (idx, &(key, label, sub)) in right_toggles.iter().enumerate() {
             let ry = 423.0 + idx as f32 * 40.0;
             ui.text(558.0, ry, label, 13.0, 600, COL_INK_PRIMARY, 232.0);
             ui.text(558.0, ry + 15.0, sub, 10.5, 400, COL_INK_SECONDARY, 232.0);
             self.draw_toggle_pill(ui, id_of(key), 798.0, ry + 2.0, self.value(key) >= 0.5, false);
-            if idx < 2 {
+            if idx < 3 {
                 ui.fill(558.0, ry + 34.0, 278.0, 1.0, 0.0, white(0x12));
             }
         }
-        ui.fill(558.0, 552.0, 278.0, 24.0, 6.0, COL_CHIP_BG);
-        ui.outline(558.0, 552.0, 278.0, 24.0, 6.0, 1.0, (0x0A, 0x84, 0xFF, 0x73));
-        ui.text_mid(568.0, 564.0, "PerMonitorV2 DPI · 100/125/150/200% ready", 10.0, 400, COL_CHIP_INK, 260.0);
     }
 
     fn draw_winrust_tab(&self, ui: &mut Ui) {
@@ -1704,6 +1746,58 @@ impl Settings {
         }
         self.draw_focus_ring(ui, ID_CHOICE + 10 * lp_row, [596.0, 208.0, 236.0, 28.0], 6.0);
 
+        // Card 2: Clock & Time options (y = 262..456)
+        ui.fill(CONTENT_X, 262.0, CARD_W, 194.0, CARD_R, COL_CARD_BG);
+        ui.outline(CONTENT_X, 262.0, CARD_W, 194.0, CARD_R, 1.0, COL_CARD_BORDER);
+        ui.text(250.0, 274.0, t("CLOCK & TIME"), 11.0, 700, COL_INK_SECONDARY, 260.0);
+
+        // Row 1: Time format (Auto | 24-hour | 12-hour)
+        ui.text_mid(250.0, 308.0, t("Time format"), 13.0, 600, COL_INK_PRIMARY, 160.0);
+        ui.fill(496.0, 293.0, 340.0, 30.0, 8.0, COL_SEG_BG);
+        ui.outline(496.0, 293.0, 340.0, 30.0, 8.0, 1.0, COL_CARD_BORDER);
+        let cf_row = choice_row_index(Key::ClockFormat);
+        let cur_cf = self.value(Key::ClockFormat).round() as usize;
+        let cf_w = 336.0 / CLOCK_FORMAT_NAMES.len() as f32;
+        for (j, name) in CLOCK_FORMAT_NAMES.iter().enumerate() {
+            let sx = 498.0 + j as f32 * cf_w;
+            let id = ID_CHOICE + 10 * cf_row + j as u32;
+            let hov = ui.hit(id, sx, 295.0, cf_w, 26.0);
+            if j == cur_cf {
+                ui.fill(sx, 295.0, cf_w, 26.0, 6.0, COL_ACCENT_BLUE);
+            } else if hov {
+                ui.fill(sx, 295.0, cf_w, 26.0, 6.0, white(0x14));
+            }
+            let lbl = t(name);
+            let lw = ui.text_w(lbl, 11.5, if j == cur_cf { 700 } else { 500 });
+            let fg = if j == cur_cf { COL_INK_ON_BLUE } else { COL_INK_SEG };
+            ui.text_mid(sx + (cf_w - lw) / 2.0, 308.0, lbl, 11.5, if j == cur_cf { 700 } else { 500 }, fg, cf_w - 6.0);
+        }
+        self.draw_focus_ring(ui, ID_CHOICE + 10 * cf_row, [496.0, 293.0, 340.0, 30.0], 8.0);
+
+        ui.fill(250.0, 332.0, 586.0, 1.0, 0.0, white(0x12));
+
+        // Row 2: Show seconds
+        ui.text_mid(250.0, 353.0, t("Show seconds"), 13.0, 500, COL_INK_PRIMARY, 460.0);
+        self.draw_toggle_pill(ui, id_of(Key::ClockSeconds), 798.0, 343.0, self.value(Key::ClockSeconds) >= 0.5, false);
+
+        ui.fill(250.0, 374.0, 586.0, 1.0, 0.0, white(0x12));
+
+        // Row 3: Show date
+        ui.text_mid(250.0, 395.0, t("Show date"), 13.0, 500, COL_INK_PRIMARY, 460.0);
+        self.draw_toggle_pill(ui, id_of(Key::ClockShowDate), 798.0, 385.0, self.value(Key::ClockShowDate) >= 0.5, false);
+
+        ui.fill(250.0, 416.0, 586.0, 1.0, 0.0, white(0x12));
+
+        // Row 4: System date & time button
+        ui.text_mid(250.0, 436.0, t("System date & time"), 13.0, 500, COL_INK_PRIMARY, 340.0);
+        let dhov = ui.hit(ID_DATETIME, 616.0, 422.0, 220.0, 28.0);
+        ui.fill(616.0, 422.0, 220.0, 28.0, 7.0, if dhov { COL_BTN_SEC_HOV } else { COL_BTN_SEC_BG });
+        ui.outline(616.0, 422.0, 220.0, 28.0, 7.0, 1.0, COL_BTN_SEC_BORDER);
+        let dlbl = t("Date & Time Settings…");
+        let dlw = ui.text_w(dlbl, 11.5, 600).min(206.0);
+        ui.text_mid(616.0 + (220.0 - dlw) / 2.0, 436.0, dlbl, 11.5, 600, COL_INK_PRIMARY, 206.0);
+        self.draw_focus_ring(ui, ID_DATETIME, [616.0, 422.0, 220.0, 28.0], 7.0);
+
         self.draw_footer(ui);
     }
 
@@ -1849,6 +1943,14 @@ impl Content for Settings {
 
     fn padding(&self) -> (f32, f32) {
         (0.0, 0.0)
+    }
+
+    fn panel_fill(&self) -> Option<(u8, u8, u8, u8)> {
+        self.cfg.light_mode.then_some((0xF2, 0xF2, 0xF7, 0xF5))
+    }
+
+    fn panel_rim(&self) -> Option<(u8, u8, u8, u8)> {
+        self.cfg.light_mode.then_some((0x00, 0x00, 0x00, 0x26))
     }
 
     fn drag_area(&self, _x: f32, y: f32) -> bool {
@@ -2098,6 +2200,7 @@ impl Content for Settings {
                 self.hex_error = None;
             }
             ID_CONFIG => push(Ev::Settings(Change::OpenConfig)),
+            ID_DATETIME => push(Ev::Settings(Change::OpenDateTime)),
             ID_WIDGETS => push(Ev::Settings(Change::EditWidgets(usize::MAX))),
             ID_RESET => {
                 reset_animations(&mut self.cfg);
@@ -2345,8 +2448,8 @@ mod tests {
             assert_eq!(id_of(*k), i as u32 + 1);
             assert_eq!(Settings::key_of(i as u32 + 1), Some(*k));
         }
-        assert_eq!(ALL.len(), 38);
-        assert_eq!(CHOICES.len(), 4);
+        assert_eq!(ALL.len(), 42);
+        assert_eq!(CHOICES.len(), 5);
         assert!(ALL.len() < ID_RESTART as usize);
     }
 
@@ -2358,7 +2461,26 @@ mod tests {
         assert!(!s.focusable_ids().contains(&lp_id));
         s.set_pane(4);
         let tab4 = s.focusable_ids();
-        assert_eq!(tab4, vec![ID_PANE, ID_PANE + 1, ID_PANE + 2, ID_PANE + 3, ID_PANE + 4, ID_LANGUAGE, ID_FONT, lp_id, ID_RESET_ALL, ID_CONFIG]);
+        let cf_id = ID_CHOICE + 10 * choice_row_index(Key::ClockFormat);
+        assert_eq!(
+            tab4,
+            vec![
+                ID_PANE,
+                ID_PANE + 1,
+                ID_PANE + 2,
+                ID_PANE + 3,
+                ID_PANE + 4,
+                ID_LANGUAGE,
+                ID_FONT,
+                lp_id,
+                cf_id,
+                id_of(Key::ClockSeconds),
+                id_of(Key::ClockShowDate),
+                ID_DATETIME,
+                ID_RESET_ALL,
+                ID_CONFIG,
+            ]
+        );
         s.focused = Some(lp_id);
         assert_eq!(s.cfg.launchpad_style, "apps");
         assert!(s.nudge_focused(-1, false));

@@ -342,13 +342,16 @@ pub mod net {
 
 pub(crate) fn clock_text() -> String {
     let t = unsafe { GetLocalTime() };
-    let hm = crate::i18n::hm(t.wHour, t.wMinute);
+    let hms = crate::i18n::hms(t.wHour, t.wMinute, t.wSecond);
+    if !crate::i18n::clock_show_date() {
+        return hms;
+    }
     crate::i18n::format_clock_text(
         crate::i18n::lang(),
         t.wDayOfWeek as usize,
         t.wDay,
         t.wMonth,
-        &hm,
+        &hms,
     )
 }
 
@@ -659,6 +662,7 @@ pub struct MenuBar {
     covered: bool,
     solid_mix: f32,
     solid_dark: bool,
+    light_mode: bool,
     reduce_motion: bool,
     island_overlay_active: bool,
     island_summary: IslandCollapsedSummary,
@@ -704,6 +708,7 @@ impl MenuBar {
             covered: false,
             solid_mix: 0.0,
             solid_dark: false,
+            light_mode: false,
             reduce_motion: false,
             island_overlay_active: false,
             island_summary: IslandCollapsedSummary::default(),
@@ -1022,6 +1027,17 @@ impl MenuBar {
         self.reduce_motion = on;
     }
 
+    pub fn set_light_mode(&mut self, on: bool) {
+        if self.light_mode != on {
+            self.light_mode = on;
+            if self.covered {
+                self.solid_dark = !on && crate::sysctl::system_dark();
+            }
+            self.dirty = true;
+            self.render();
+        }
+    }
+
     pub fn poll_covered(&mut self) {
         if !self.solid_opt || self.hidden {
             return;
@@ -1037,7 +1053,7 @@ impl MenuBar {
         }
         self.covered = on;
         if on {
-            self.solid_dark = crate::sysctl::system_dark();
+            self.solid_dark = !self.light_mode && crate::sysctl::system_dark();
         }
         if self.reduce_motion {
             self.solid_mix = if on { 1.0 } else { 0.0 };
@@ -1454,6 +1470,8 @@ impl MenuBar {
             false
         } else if is_hc_light {
             true
+        } else if self.light_mode {
+            true
         } else if self.solid_mix >= 0.5 {
             !self.solid_dark
         } else {
@@ -1462,6 +1480,8 @@ impl MenuBar {
         let text_dark_right = if is_hc_dark {
             false
         } else if is_hc_light {
+            true
+        } else if self.light_mode {
             true
         } else if self.solid_mix >= 0.5 {
             !self.solid_dark

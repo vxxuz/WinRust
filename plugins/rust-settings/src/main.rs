@@ -18,6 +18,7 @@ extern crate winrust_common;
 mod audio;
 mod bt;
 mod display;
+mod dock;
 mod ext;
 mod hotspot;
 mod menu;
@@ -104,6 +105,42 @@ enum Op {
     HotName, // asks for the hotspot's network name
     HotPass, // asks for the hotspot's password
     UiLang, // the language of every WinRust program
+    DockLightMode,
+    DockTint,
+    DockTintColor,
+    DockTintStrength,
+    DockLiveGlass,
+    DockIconTiles,
+    DockReduceMotion,
+    DockAutoHideMode,
+    DockIconSize,
+    DockMagnify,
+    DockGap,
+    DockHideDelay,
+    DockHideSpeed,
+    DockGenie,
+    DockLaunchBounce,
+    DockSecondaryDocks,
+    DockClockFormat,
+    DockClockSeconds,
+    DockClockShowDate,
+    DockMenuBar,
+    DockMenuBarSolid,
+    DockBatteryPct,
+    DockTrayIcons,
+    DockHideTaskbar,
+    DockRecents,
+    DockWindowFan,
+    DockDownloads,
+    DockBatteries,
+    DockBadges,
+    DockSpotlightMode,
+    DockWinSpotlight,
+    DockSwitcher,
+    DockSwitcherThisScreen,
+    DockSwitcherPerWindow,
+    DockLaunchpadStyle,
+    DockLanguage,
 }
 
 /// The languages the drop-down offers, in the order it shows them.
@@ -129,6 +166,10 @@ enum Cmd {
     InstallPicked,
     PickUpdate(String),
     Wallpaper,
+    DockDateTime,
+    DockOpenConfig,
+    DockRestart,
+    DockReset,
 }
 
 const CONFIRM_SECS: u32 = 15;
@@ -222,7 +263,7 @@ fn gb(bytes: u64) -> String {
 }
 
 /// Words that select each page, in the order of `pages()`.
-const PAGE_KEYS: [&[&str]; 10] = [&["display"], &["sound"], &["power", "battery", "storage"], &["network", "wifi", "ethernet"], &["bluetooth", "airplane"], &["apps"], &["update"], &["personal", "color", "theme"], &["contextmenu", "rightclick"], &["about"]];
+const PAGE_KEYS: [&[&str]; 11] = [&["display"], &["sound"], &["power", "battery", "storage"], &["network", "wifi", "ethernet"], &["bluetooth", "airplane"], &["apps"], &["update"], &["personal", "color", "theme"], &["dock", "macdock", "topbar", "taskbar"], &["contextmenu", "rightclick"], &["about"]];
 
 /// The page a name or an ms-settings: address points at; the first page when nothing matches.
 fn page_for(arg: &str) -> usize {
@@ -290,8 +331,34 @@ fn orient_names() -> [&'static str; 4] {
 
 /// Rows whose value is picked from a list (the others act on a click). Screen modes need a second screen.
 fn listed(op: Op) -> bool {
-    matches!(op, Op::Res | Op::Hz | Op::Orient | Op::Scale | Op::Monitor | Op::Plan | Op::Screen | Op::Sleep | Op::OutDev | Op::InDev | Op::Night | Op::UiLang)
-        || (matches!(op, Op::Topology) && display::connected() > 1)
+    matches!(
+        op,
+        Op::Res
+            | Op::Hz
+            | Op::Orient
+            | Op::Scale
+            | Op::Monitor
+            | Op::Plan
+            | Op::Screen
+            | Op::Sleep
+            | Op::OutDev
+            | Op::InDev
+            | Op::Night
+            | Op::UiLang
+            | Op::DockTint
+            | Op::DockTintColor
+            | Op::DockTintStrength
+            | Op::DockAutoHideMode
+            | Op::DockIconSize
+            | Op::DockMagnify
+            | Op::DockGap
+            | Op::DockHideDelay
+            | Op::DockHideSpeed
+            | Op::DockClockFormat
+            | Op::DockSpotlightMode
+            | Op::DockLaunchpadStyle
+            | Op::DockLanguage
+    ) || (matches!(op, Op::Topology) && display::connected() > 1)
 }
 
 /// The values a list offers and the index of the current one. None when there is nothing to choose.
@@ -326,6 +393,97 @@ fn choices(op: Op) -> Option<(Vec<String>, Option<usize>)> {
         Op::Plan => power::plans(),
         Op::Screen => power::timeouts(power::Timeout::Screen),
         Op::Sleep => power::timeouts(power::Timeout::Sleep),
+        Op::DockTint => {
+            let cur = dock::get_str("DockTint", "none");
+            (
+                dock_tint_labels(),
+                dock::TINTS.iter().position(|&x| x == cur),
+            )
+        }
+        Op::DockTintColor => {
+            let cur = dock::get_str("DockTintColor", "blue");
+            (
+                dock_tint_color_labels(),
+                dock::TINT_COLORS.iter().position(|&x| x.eq_ignore_ascii_case(&cur)),
+            )
+        }
+        Op::DockTintStrength => {
+            let cur = dock::get_f64("DockTintStrength", 0.35);
+            (
+                dock::TINT_STRENGTHS.iter().map(|v| format!("{:.0}%", v * 100.0)).collect(),
+                Some(dock::nearest_idx(&dock::TINT_STRENGTHS, cur)),
+            )
+        }
+        Op::DockAutoHideMode => {
+            let cur = dock::auto_hide_mode();
+            (
+                dock_autohide_labels(),
+                dock::AUTO_HIDE_MODES.iter().position(|&x| x == cur),
+            )
+        }
+        Op::DockIconSize => {
+            let cur = dock::get_f64("IconSize", 52.0);
+            (
+                dock::ICON_SIZES.iter().map(|v| format!("{v:.0} DIP")).collect(),
+                Some(dock::nearest_idx(&dock::ICON_SIZES, cur)),
+            )
+        }
+        Op::DockMagnify => {
+            let cur = dock::get_f64("Magnify", 1.75);
+            (
+                dock::MAGNIFIES.iter().map(|v| format!("{v:.2}x")).collect(),
+                Some(dock::nearest_idx(&dock::MAGNIFIES, cur)),
+            )
+        }
+        Op::DockGap => {
+            let cur = dock::get_f64("DockGap", 6.0);
+            (
+                dock::DOCK_GAPS.iter().map(|v| format!("{v:.0} DIP")).collect(),
+                Some(dock::nearest_idx(&dock::DOCK_GAPS, cur)),
+            )
+        }
+        Op::DockHideDelay => {
+            let cur = dock::get_f64("AutoHideDelay", 350.0);
+            (
+                dock::HIDE_DELAYS.iter().map(|v| format!("{v:.0} ms")).collect(),
+                Some(dock::nearest_idx(&dock::HIDE_DELAYS, cur)),
+            )
+        }
+        Op::DockHideSpeed => {
+            let cur = dock::get_f64("AutoHideSpeed", 1.0);
+            (
+                dock::HIDE_SPEEDS.iter().map(|v| format!("{v:.2}x")).collect(),
+                Some(dock::nearest_idx(&dock::HIDE_SPEEDS, cur)),
+            )
+        }
+        Op::DockClockFormat => {
+            let cur = dock::clock_format();
+            (
+                dock_clock_format_labels(),
+                dock::CLOCK_FORMATS.iter().position(|&x| x == cur),
+            )
+        }
+        Op::DockSpotlightMode => {
+            let cur = dock::get_str("SpotlightHotkeyMode", "auto");
+            (
+                dock_hotkey_labels(),
+                dock::HOTKEY_MODES.iter().position(|&x| x == cur),
+            )
+        }
+        Op::DockLaunchpadStyle => {
+            let cur = dock::get_str("LaunchpadStyle", "apps");
+            (
+                dock_launchpad_labels(),
+                dock::LAUNCHPAD_STYLES.iter().position(|&x| x == cur),
+            )
+        }
+        Op::DockLanguage => {
+            let cur = dock::get_str("Language", "auto");
+            (
+                dock::LANGUAGES.iter().map(|(_, n)| (*n).to_string()).collect(),
+                dock::LANGUAGES.iter().position(|(c, _)| *c == cur),
+            )
+        }
         _ => return None,
     };
     (!list.0.is_empty()).then_some(list)
@@ -398,6 +556,22 @@ unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
         (Op::Plan, _) => power::set_plan(i),
         (Op::Screen, _) => power::set_timeout(power::Timeout::Screen, i),
         (Op::Sleep, _) => power::set_timeout(power::Timeout::Sleep, i),
+        (Op::DockTint, _) => if let Some(&v) = dock::TINTS.get(i) { dock::set_str("DockTint", v); },
+        (Op::DockTintColor, _) => if let Some(&v) = dock::TINT_COLORS.get(i) {
+            dock::set_str("DockTintColor", v);
+            dock::set_str("DockTint", "color");
+        },
+        (Op::DockTintStrength, _) => if let Some(&v) = dock::TINT_STRENGTHS.get(i) { dock::set_f64("DockTintStrength", v); },
+        (Op::DockAutoHideMode, _) => if let Some(&v) = dock::AUTO_HIDE_MODES.get(i) { dock::set_auto_hide_mode(v); },
+        (Op::DockIconSize, _) => if let Some(&v) = dock::ICON_SIZES.get(i) { dock::set_f64("IconSize", v); },
+        (Op::DockMagnify, _) => if let Some(&v) = dock::MAGNIFIES.get(i) { dock::set_f64("Magnify", v); },
+        (Op::DockGap, _) => if let Some(&v) = dock::DOCK_GAPS.get(i) { dock::set_f64("DockGap", v); },
+        (Op::DockHideDelay, _) => if let Some(&v) = dock::HIDE_DELAYS.get(i) { dock::set_f64("AutoHideDelay", v); },
+        (Op::DockHideSpeed, _) => if let Some(&v) = dock::HIDE_SPEEDS.get(i) { dock::set_f64("AutoHideSpeed", v); },
+        (Op::DockClockFormat, _) => if let Some(&v) = dock::CLOCK_FORMATS.get(i) { dock::set_clock_format(v); },
+        (Op::DockSpotlightMode, _) => if let Some(&v) = dock::HOTKEY_MODES.get(i) { dock::set_str("SpotlightHotkeyMode", v); },
+        (Op::DockLaunchpadStyle, _) => if let Some(&v) = dock::LAUNCHPAD_STYLES.get(i) { dock::set_str("LaunchpadStyle", v); },
+        (Op::DockLanguage, _) => if let Some(&(c, _)) = dock::LANGUAGES.get(i) { dock::set_str("Language", c); },
         _ => {}
     }
 }
@@ -485,7 +659,8 @@ const NET_PAGE: usize = 3;
 const BT_PAGE: usize = 4;
 const APPS_PAGE: usize = 5;
 const WU_PAGE: usize = 6;
-const MENU_PAGE: usize = 8;
+const DOCK_PAGE: usize = 8;
+const MENU_PAGE: usize = 9;
 
 thread_local! { static EXPANDED: RefCell<Option<String>> = const { RefCell::new(None) } } // the adapter whose details show
 thread_local! { static RADIO: std::cell::Cell<Option<(bool, bool)>> = const { std::cell::Cell::new(None) } }
@@ -766,6 +941,216 @@ fn menu_rows() -> Vec<Row> {
     rows
 }
 
+fn dock_autohide_labels() -> Vec<String> {
+    vec![
+        t!("Всегда", "Always", ja: "常に隠す", pt: "Sempre", zh: "始终").into(),
+        t!("Умное скрытие", "Smart", ja: "スマート", pt: "Inteligente", zh: "智能").into(),
+        t!("Выкл.", "Off", ja: "オフ", pt: "Desligado", zh: "关").into(),
+    ]
+}
+
+fn dock_tint_labels() -> Vec<String> {
+    vec![
+        t!("Нет", "None", ja: "なし", pt: "Nenhum", zh: "无").into(),
+        t!("Авто", "Auto", ja: "自動", pt: "Automático", zh: "自动").into(),
+        t!("Тёмный", "Dark", ja: "ダーク", pt: "Escuro", zh: "深色").into(),
+        t!("Светлый", "Light", ja: "ライト", pt: "Claro", zh: "浅色").into(),
+        t!("Цвет", "Color", ja: "カラー", pt: "Cor", zh: "颜色").into(),
+    ]
+}
+
+fn dock_tint_color_labels() -> Vec<String> {
+    vec![
+        t!("Синий", "Blue", ja: "ブルー", pt: "Azul", zh: "蓝色").into(),
+        t!("Фиолетовый", "Purple", ja: "パープル", pt: "Roxo", zh: "紫色").into(),
+        t!("Розовый", "Pink", ja: "ピンク", pt: "Rosa", zh: "粉色").into(),
+        t!("Оранжевый", "Orange", ja: "オレンジ", pt: "Laranja", zh: "橙色").into(),
+        t!("Зелёный", "Green", ja: "グリーン", pt: "Verde", zh: "绿色").into(),
+    ]
+}
+
+fn dock_clock_format_labels() -> Vec<String> {
+    vec![
+        t!("Авто (Windows)", "Auto (Windows)", ja: "自動 (Windows)", pt: "Automático (Windows)", zh: "自动（Windows）").into(),
+        t!("24 часа (14:05)", "24-hour (14:05)", ja: "24時間 (14:05)", pt: "24 horas (14:05)", zh: "24小时制（14:05）").into(),
+        t!("12 часов (2:05 PM)", "12-hour (2:05 PM)", ja: "12時間 (2:05 PM)", pt: "12 horas (2:05 PM)", zh: "12小时制（2:05 PM）").into(),
+    ]
+}
+
+fn dock_hotkey_labels() -> Vec<String> {
+    vec![
+        t!("Авто", "Auto", ja: "自動", pt: "Automático", zh: "自动").into(),
+        "Alt+Space".into(),
+        "Ctrl+Alt+Space".into(),
+        t!("Отключено", "Disabled", ja: "無効", pt: "Desativado", zh: "已禁用").into(),
+    ]
+}
+
+fn dock_launchpad_labels() -> Vec<String> {
+    vec![
+        t!("Окно приложений", "Apps window", ja: "アプリウィンドウ", pt: "Janela de apps", zh: "应用窗口").into(),
+        t!("На весь экран", "Full screen", ja: "フルスクリーン", pt: "Tela cheia", zh: "全屏").into(),
+    ]
+}
+
+fn dock_autohide_text() -> String {
+    let cur = dock::auto_hide_mode();
+    let labels = dock_autohide_labels();
+    let idx = dock::AUTO_HIDE_MODES.iter().position(|&x| x == cur).unwrap_or(0);
+    labels.get(idx).cloned().unwrap_or(cur)
+}
+
+fn dock_tint_text() -> String {
+    let cur = dock::get_str("DockTint", "none");
+    let labels = dock_tint_labels();
+    let idx = dock::TINTS.iter().position(|&x| x == cur).unwrap_or(0);
+    labels.get(idx).cloned().unwrap_or(cur)
+}
+
+fn dock_tint_color_text() -> String {
+    let cur = dock::get_str("DockTintColor", "blue");
+    let labels = dock_tint_color_labels();
+    match dock::TINT_COLORS.iter().position(|&x| x.eq_ignore_ascii_case(&cur)) {
+        Some(idx) => labels.get(idx).cloned().unwrap_or(cur),
+        None => cur,
+    }
+}
+
+fn dock_tint_strength_text() -> String {
+    format!("{:.0}%", dock::get_f64("DockTintStrength", 0.35) * 100.0)
+}
+
+fn dock_icon_size_text() -> String {
+    format!("{:.0} DIP", dock::get_f64("IconSize", 52.0))
+}
+
+fn dock_magnify_text() -> String {
+    format!("{:.2}x", dock::get_f64("Magnify", 1.75))
+}
+
+fn dock_gap_text() -> String {
+    format!("{:.0} DIP", dock::get_f64("DockGap", 6.0))
+}
+
+fn dock_hide_delay_text() -> String {
+    format!("{:.0} ms", dock::get_f64("AutoHideDelay", 350.0))
+}
+
+fn dock_hide_speed_text() -> String {
+    format!("{:.2}x", dock::get_f64("AutoHideSpeed", 1.0))
+}
+
+fn dock_clock_format_text() -> String {
+    let cur = dock::clock_format();
+    let labels = dock_clock_format_labels();
+    let idx = dock::CLOCK_FORMATS.iter().position(|&x| x == cur).unwrap_or(0);
+    labels.get(idx).cloned().unwrap_or(cur)
+}
+
+fn dock_spotlight_text() -> String {
+    let cur = dock::get_str("SpotlightHotkeyMode", "auto");
+    let labels = dock_hotkey_labels();
+    let idx = dock::HOTKEY_MODES.iter().position(|&x| x == cur).unwrap_or(0);
+    labels.get(idx).cloned().unwrap_or(cur)
+}
+
+fn dock_launchpad_text() -> String {
+    let cur = dock::get_str("LaunchpadStyle", "apps");
+    let labels = dock_launchpad_labels();
+    let idx = dock::LAUNCHPAD_STYLES.iter().position(|&x| x == cur).unwrap_or(0);
+    labels.get(idx).cloned().unwrap_or(cur)
+}
+
+fn dock_language_text() -> String {
+    let cur = dock::get_str("Language", "auto");
+    dock::LANGUAGES
+        .iter()
+        .find(|(c, _)| *c == cur)
+        .map(|(_, n)| (*n).to_string())
+        .unwrap_or_else(|| "Auto".into())
+}
+
+fn dock_light_mode_on() -> Option<bool> { Some(dock::light_mode()) }
+fn dock_live_glass_on() -> Option<bool> { Some(dock::get_bool("LiveGlass", true)) }
+fn dock_icon_tiles_on() -> Option<bool> { Some(dock::get_bool("IconTiles", true)) }
+fn dock_reduce_motion_on() -> Option<bool> { Some(dock::get_bool("ReduceMotion", false)) }
+fn dock_genie_on() -> Option<bool> { Some(dock::get_bool("Genie", true)) }
+fn dock_launch_bounce_on() -> Option<bool> { Some(dock::get_bool("LaunchBounce", true)) }
+fn dock_secondary_docks_on() -> Option<bool> { Some(dock::get_bool("SecondaryDocks", true)) }
+fn dock_clock_seconds_on() -> Option<bool> { Some(dock::clock_seconds()) }
+fn dock_clock_show_date_on() -> Option<bool> { Some(dock::clock_show_date()) }
+fn dock_menu_bar_on() -> Option<bool> { Some(dock::get_bool("MenuBar", true)) }
+fn dock_menu_bar_solid_on() -> Option<bool> { Some(dock::get_bool("MenuBarSolidWhenMaximized", false)) }
+fn dock_battery_pct_on() -> Option<bool> { Some(dock::get_bool("BatteryPercent", false)) }
+fn dock_tray_icons_on() -> Option<bool> { Some(dock::get_bool("TrayIcons", true)) }
+fn dock_hide_taskbar_on() -> Option<bool> { Some(dock::get_bool("HideTaskbar", true)) }
+fn dock_recents_on() -> Option<bool> { Some(dock::get_bool("ShowRecents", false)) }
+fn dock_window_fan_on() -> Option<bool> { Some(dock::get_bool("WindowFan", true)) }
+fn dock_downloads_on() -> Option<bool> { Some(dock::get_bool("DownloadsStack", false)) }
+fn dock_batteries_on() -> Option<bool> { Some(dock::get_bool("DockBatteries", false)) }
+fn dock_badges_on() -> Option<bool> { Some(dock::get_bool("Badges", true)) }
+fn dock_win_spotlight_on() -> Option<bool> { Some(dock::get_bool("WinKeySpotlight", false)) }
+fn dock_switcher_on() -> Option<bool> { Some(dock::get_bool("AppSwitcher", true)) }
+fn dock_switcher_screen_on() -> Option<bool> { Some(dock::get_bool("SwitcherThisScreen", false)) }
+fn dock_switcher_window_on() -> Option<bool> { Some(dock::get_bool("SwitcherPerWindow", false)) }
+
+fn dock_rows() -> Vec<Row> {
+    let head = |s: &str| Row::Header(s.into());
+    vec![
+        head(t!("Оформление и тема", "Appearance & Theme", ja: "外観とテーマ", pt: "Aparência e tema", zh: "外观与主题")),
+        Row::Switch(t!("Светлый режим", "Light mode", ja: "ライトモード", pt: "Modo claro", zh: "浅色模式").into(), dock_light_mode_on, Op::DockLightMode),
+        Row::Cycle(t!("Оттенок стекла дока", "Dock glass tint", ja: "ドックのガラス色合い", pt: "Tom de vidro do Dock", zh: "程序坞玻璃色调").into(), dock_tint_text, Op::DockTint),
+        Row::Cycle(t!("Цвет оттенка", "Tint color", ja: "ティントカラー", pt: "Cor do tom", zh: "色调颜色").into(), dock_tint_color_text, Op::DockTintColor),
+        Row::Cycle(t!("Интенсивность оттенка", "Tint strength", ja: "色合いの強さ", pt: "Intensidade do tom", zh: "色调强度").into(), dock_tint_strength_text, Op::DockTintStrength),
+        Row::Switch("Live Glass".into(), dock_live_glass_on, Op::DockLiveGlass),
+        Row::Switch(t!("Плитки значков (macOS)", "Icon tiles", ja: "アイコンタイル", pt: "Blocos de ícones", zh: "图标磁贴").into(), dock_icon_tiles_on, Op::DockIconTiles),
+        Row::Switch(t!("Уменьшение движения", "Reduce motion", ja: "視差効果を減らす", pt: "Reduzir movimento", zh: "减弱动态效果").into(), dock_reduce_motion_on, Op::DockReduceMotion),
+
+        head(t!("Док и автоскрытие", "Dock & Auto-Hide", ja: "ドックと自動非表示", pt: "Dock e ocultação automática", zh: "程序坞与自动隐藏")),
+        Row::Cycle(t!("Автоскрытие дока", "Auto-hide mode", ja: "自動非表示モード", pt: "Modo de ocultação automática", zh: "自动隐藏模式").into(), dock_autohide_text, Op::DockAutoHideMode),
+        Row::Cycle(t!("Размер значков", "Icon size", ja: "アイコンサイズ", pt: "Tamanho dos ícones", zh: "图标大小").into(), dock_icon_size_text, Op::DockIconSize),
+        Row::Cycle(t!("Увеличение при наведении", "Magnification", ja: "拡大", pt: "Ampliação", zh: "放大").into(), dock_magnify_text, Op::DockMagnify),
+        Row::Cycle(t!("Отступ дока снизу", "Dock gap", ja: "ドックの下部余白", pt: "Espaço inferior do Dock", zh: "程序坞底部间距").into(), dock_gap_text, Op::DockGap),
+        Row::Cycle(t!("Задержка скрытия", "Hide delay", ja: "非表示までの遅延", pt: "Atraso para ocultar", zh: "隐藏延迟").into(), dock_hide_delay_text, Op::DockHideDelay),
+        Row::Cycle(t!("Скорость показа и скрытия", "Show / hide speed", ja: "表示・非表示の速度", pt: "Velocidade de exibição", zh: "显示/隐藏速度").into(), dock_hide_speed_text, Op::DockHideSpeed),
+        Row::Switch(t!("Эффект сворачивания Genie", "Genie minimize", ja: "ジニー最小化", pt: "Minimizar Genie", zh: "神奇效果最小化").into(), dock_genie_on, Op::DockGenie),
+        Row::Switch(t!("Подпрыгивание при запуске", "Bounce icons on launch", ja: "起動時にアイコンをバウンス", pt: "Saltar ícones ao abrir", zh: "启动时弹跳图标").into(), dock_launch_bounce_on, Op::DockLaunchBounce),
+        Row::Switch(t!("Док на дополнительных экранах", "Secondary monitors dock", ja: "サブモニターにドックを表示", pt: "Dock em monitores secundários", zh: "在副屏显示程序坞").into(), dock_secondary_docks_on, Op::DockSecondaryDocks),
+
+        head(t!("Часы и время", "Clock & Time", ja: "時計と時刻", pt: "Relógio e hora", zh: "时钟与时间")),
+        Row::Cycle(t!("Формат времени", "Time format", ja: "時刻の形式", pt: "Formato da hora", zh: "时间格式").into(), dock_clock_format_text, Op::DockClockFormat),
+        Row::Switch(t!("Показывать секунды", "Show seconds", ja: "秒を表示", pt: "Mostrar segundos", zh: "显示秒").into(), dock_clock_seconds_on, Op::DockClockSeconds),
+        Row::Switch(t!("Показывать дату", "Show date", ja: "日付を表示", pt: "Mostrar data", zh: "显示日期").into(), dock_clock_show_date_on, Op::DockClockShowDate),
+        Row::Item(t!("Настройки даты и времени Windows…", "Windows Date & Time settings…", ja: "Windows の日付と時刻の設定…", pt: "Configurações de Data e Hora do Windows…", zh: "Windows 日期和时间设置…").into(), "ms-settings:dateandtime".into(), Cmd::DockDateTime),
+
+        head(t!("Строка меню и дополнения", "Menu Bar & Extras", ja: "メニューバーと追加機能", pt: "Barra de menus e extras", zh: "菜单栏与附加功能")),
+        Row::Switch(t!("Строка меню (нужен перезапуск)", "Menu bar (restart required)", ja: "メニューバー (再起動が必要)", pt: "Barra de menus (requer reinício)", zh: "菜单栏（需重启）").into(), dock_menu_bar_on, Op::DockMenuBar),
+        Row::Switch(t!("Сплошная строка меню при разворачивании", "Solid menu bar when maximized", ja: "最大化時にメニューバーを不透明にする", pt: "Barra sólida ao maximizar janela", zh: "最大化窗口时菜单栏不透明").into(), dock_menu_bar_solid_on, Op::DockMenuBarSolid),
+        Row::Switch(t!("Процент заряда батареи", "Battery percentage", ja: "バッテリー残量 (%)", pt: "Porcentagem da bateria", zh: "电池百分比").into(), dock_battery_pct_on, Op::DockBatteryPct),
+        Row::Switch(t!("Значки трея в строке меню", "Tray icons in menu bar", ja: "メニューバーにトレイアイコンを表示", pt: "Ícones da bandeja na barra de menus", zh: "菜单栏显示托盘图标").into(), dock_tray_icons_on, Op::DockTrayIcons),
+        Row::Switch(t!("Скрывать панель задач Windows", "Hide Windows taskbar", ja: "Windows タスクバーを隠す", pt: "Ocultar barra de tarefas do Windows", zh: "隐藏 Windows 任务栏").into(), dock_hide_taskbar_on, Op::DockHideTaskbar),
+        Row::Switch(t!("Недавние приложения", "Show recent apps", ja: "最近使ったアプリを表示", pt: "Mostrar apps recentes", zh: "显示最近使用的应用").into(), dock_recents_on, Op::DockRecents),
+        Row::Switch(t!("Веер окон при наведении", "Fan out windows on hover", ja: "ホバーでウィンドウを展開", pt: "Expandir janelas ao passar o mouse", zh: "悬停展开窗口").into(), dock_window_fan_on, Op::DockWindowFan),
+        Row::Switch(t!("Папка «Загрузки» в доке", "Downloads stack", ja: "ダウンロードスタック", pt: "Pilha de Downloads", zh: "下载堆栈").into(), dock_downloads_on, Op::DockDownloads),
+        Row::Switch(t!("Заряд беспроводных устройств", "Wireless device batteries", ja: "ワイヤレス機器のバッテリー", pt: "Baterias de dispositivos sem fio", zh: "无线设备电量").into(), dock_batteries_on, Op::DockBatteries),
+        Row::Switch(t!("Значки уведомлений", "Notification badges", ja: "通知バッジ", pt: "Selos de notificação", zh: "通知角标").into(), dock_badges_on, Op::DockBadges),
+
+        head(t!("Клавиши и приложения", "Hotkeys & Apps", ja: "ホットキーとアプリ", pt: "Atalhos e apps", zh: "快捷键与应用")),
+        Row::Cycle(t!("Горячая клавиша Spotlight", "Spotlight hotkey", ja: "Spotlight ホットキー", pt: "Atalho do Spotlight", zh: "Spotlight 快捷键").into(), dock_spotlight_text, Op::DockSpotlightMode),
+        Row::Switch(t!("Клавиша Win открывает Spotlight", "Windows key opens Spotlight", ja: "Win キーで Spotlight を開く", pt: "Tecla Windows abre o Spotlight", zh: "Win 键打开 Spotlight").into(), dock_win_spotlight_on, Op::DockWinSpotlight),
+        Row::Switch(t!("Alt+Tab в стиле macOS (нужен перезапуск)", "Mac-style Alt+Tab (restart required)", ja: "macOS 風 Alt+Tab (再起動が必要)", pt: "Alt+Tab estilo macOS (requer reinício)", zh: "macOS 风格 Alt+Tab（需重启）").into(), dock_switcher_on, Op::DockSwitcher),
+        Row::Switch(t!("Alt+Tab: только окна этого экрана", "Alt+Tab: this screen only", ja: "Alt+Tab: この画面のみ", pt: "Alt+Tab: apenas esta tela", zh: "Alt+Tab：仅限当前屏幕").into(), dock_switcher_screen_on, Op::DockSwitcherThisScreen),
+        Row::Switch(t!("Alt+Tab: отдельно по окнам", "Alt+Tab: one entry per window", ja: "Alt+Tab: ウィンドウごとに表示", pt: "Alt+Tab: uma entrada por janela", zh: "Alt+Tab：每个窗口单独显示").into(), dock_switcher_window_on, Op::DockSwitcherPerWindow),
+        Row::Cycle(t!("Стиль списка всех приложений", "All apps style", ja: "すべてのアプリのスタイル", pt: "Estilo de todos os apps", zh: "所有应用样式").into(), dock_launchpad_text, Op::DockLaunchpadStyle),
+        Row::Cycle(t!("Язык интерфейса MacDock", "Dock language", ja: "MacDock の言語", pt: "Idioma do MacDock", zh: "MacDock 界面语言").into(), dock_language_text, Op::DockLanguage),
+
+        head(t!("Действия", "Actions", ja: "アクション", pt: "Ações", zh: "操作")),
+        Row::Item(t!("Перезапустить MacDock", "Restart MacDock", ja: "MacDock を再起動", pt: "Reiniciar o MacDock", zh: "重启 MacDock").into(), "topbar.exe --restart".into(), Cmd::DockRestart),
+        Row::Item(t!("Открыть config.json", "Open config.json", ja: "config.json を開く", pt: "Abrir config.json", zh: "打开 config.json").into(), r"%APPDATA%\MacDock\config.json".into(), Cmd::DockOpenConfig),
+        Row::Item(t!("Сбросить настройки дока", "Reset Dock defaults", ja: "ドック設定をリセット", pt: "Redefinir padrões do Dock", zh: "重置程序坞默认设置").into(), t!("нажмите ещё раз для подтверждения", "click twice to confirm", ja: "2回クリックで確認", pt: "clique duas vezes para confirmar", zh: "再次点击以确认").into(), Cmd::DockReset),
+    ]
+}
+
 /// The rows of the pages that change by themselves; the others are built once.
 fn dynamic(page: usize, apps: &mut Option<Vec<ext::App>>) -> Option<Vec<Row>> {
     match page {
@@ -776,6 +1161,7 @@ fn dynamic(page: usize, apps: &mut Option<Vec<ext::App>>) -> Option<Vec<Row>> {
         BT_PAGE => Some(bt_rows()),
         APPS_PAGE => Some(apps_rows(apps.get_or_insert_with(ext::programs))),
         WU_PAGE => Some(wu_rows()),
+        DOCK_PAGE => Some(dock_rows()),
         MENU_PAGE => Some(menu_rows()),
         _ => None,
     }
@@ -809,6 +1195,7 @@ fn pages() -> Vec<Page> {
                 toggle_row(t!("Акцентный цвет на заголовках окон", "Accent color on title bars", ja: "タイトル バーにアクセント カラーを表示", pt: "Cor de destaque nas barras de título", zh: "标题栏上的强调色", es: "Color de énfasis en las barras de título", de: "Akzentfarbe auf Titelleisten", fr: "Couleur d’accentuation des barres de titre", tr: "Başlık çubuklarında vurgu rengi", tw: "標題列上的輔色"), r"Software\Microsoft\Windows\DWM", "ColorPrevalence", 1, 0),
             ],
         },
+        Page { title: "Dock".into(), rows: dock_rows() },
         Page { title: t!("Меню правой кнопки", "Right-click menu", ja: "右クリック メニュー", pt: "Menu do botão direito", zh: "右键菜单", es: "Menú contextual", de: "Kontextmenü", fr: "Menu contextuel", tr: "Sağ tık menüsü", tw: "右鍵選單", ko: "마우스 오른쪽 버튼 메뉴").into(), rows: menu_rows() },
         Page {
             title: t!("О системе", "About", ja: "バージョン情報", pt: "Sobre", zh: "关于", es: "Acerca de", de: "Info", fr: "À propos", tr: "Hakkında", tw: "關於", ko: "정보").into(),
@@ -869,8 +1256,27 @@ struct Theme {
     square: bool,
 }
 
+fn effective_light() -> bool {
+    winrust_common::style::style().light() || dock::light_mode()
+}
+
 fn theme() -> Theme {
     let p = winrust_common::style::pal();
+    if dock::light_mode() && !winrust_common::style::style().light() {
+        return Theme {
+            bg: rgb(243, 244, 247),
+            side: rgb(235, 236, 241),
+            card: rgb(255, 255, 255),
+            sep: rgb(216, 219, 226),
+            hover: rgb(245, 247, 250),
+            sel: rgb(224, 231, 244),
+            accent: rgb(0, 122, 255),
+            fg: rgb(22, 24, 28),
+            dim: rgb(96, 100, 112),
+            off: rgb(196, 199, 208),
+            square: false,
+        };
+    }
     let up = |t: f32| mix(p.bg, p.text, t);
     let card = winrust_common::style::card();
     Theme { bg: p.bg, side: up(0.03), card, sep: up(0.1), hover: mix(card, p.text, 0.045), sel: up(0.1), accent: p.accent, fg: p.text, dim: p.dim, off: up(0.2), square: winrust_common::style::style().square() }
@@ -879,7 +1285,7 @@ fn theme() -> Theme {
 use winrust_common::style::rgb;
 
 /// Icon and tile colour of each page, in the order of `pages()` (the coloured squares of macOS' System Settings).
-const ICONS: [(&str, u32); 10] = [
+const ICONS: [(&str, u32); 11] = [
     ("\u{E7F4}", rgb(10, 132, 255)),
     ("\u{E767}", rgb(255, 55, 95)),
     ("\u{E7E8}", rgb(48, 209, 88)),
@@ -888,6 +1294,7 @@ const ICONS: [(&str, u32); 10] = [
     ("\u{E71D}", rgb(255, 159, 10)),
     ("\u{E895}", rgb(52, 199, 89)),
     ("\u{E771}", rgb(191, 90, 242)),
+    ("\u{E700}", rgb(94, 92, 230)),
     ("\u{E8FD}", rgb(255, 159, 10)),
     ("\u{E946}", rgb(142, 142, 147)),
 ];
@@ -1024,7 +1431,7 @@ fn max_scroll(rows: usize, ch: i32) -> i32 {
 unsafe fn frame(hwnd: HWND) {
     let t = theme();
     let set = |attr: u32, v: u32| unsafe { windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(hwnd, attr, &v as *const u32 as _, 4) };
-    set(20, !winrust_common::style::style().light() as u32); // dark caption buttons, except on the light style
+    set(20, !effective_light() as u32); // dark caption buttons, except on the light style
     set(35, t.side); // caption colour: one surface with the sidebar
     set(36, t.fg); // caption text
     set(34, t.sep); // border
@@ -1312,7 +1719,7 @@ unsafe fn paint(hwnd: HWND) {
                 let hh = ((pr.bottom - pr.top) as f32 * (0.35 + 0.65 * k)) as i32;
                 let r = if down { RECT { bottom: pr.top + hh, ..pr } } else { RECT { top: pr.bottom - hh, ..pr } };
                 let rad = rd(12) * 2;
-                let light = winrust_common::style::style().light();
+                let light = effective_light();
                 shape(mem, RECT { left: r.left - p(2), top: r.top + p(4), right: r.right + p(2), bottom: r.bottom + p(10) }, mix(t.bg, 0, if light { 0.08 } else { 0.35 }), rad + p(8));
                 shape(mem, r, t.sep, rad);
                 shape(mem, inset(r, 1), t.card, rad);
@@ -1448,6 +1855,32 @@ unsafe fn display_or_mute(_hwnd: HWND, op: Op) {
         Op::HotPass => unsafe { open_prompt(_hwnd, Prompt::HotPass) },
         Op::Proxy => unsafe { open_prompt(_hwnd, Prompt::Proxy(false)) },
         Op::Pac => unsafe { open_prompt(_hwnd, Prompt::Proxy(true)) },
+        Op::DockLightMode => {
+            dock::set_light_mode(!dock::light_mode());
+            unsafe { frame(_hwnd) };
+        }
+        Op::DockLiveGlass => dock::set_bool("LiveGlass", !dock::get_bool("LiveGlass", true)),
+        Op::DockIconTiles => dock::set_bool("IconTiles", !dock::get_bool("IconTiles", true)),
+        Op::DockReduceMotion => dock::set_bool("ReduceMotion", !dock::get_bool("ReduceMotion", false)),
+        Op::DockGenie => dock::set_bool("Genie", !dock::get_bool("Genie", true)),
+        Op::DockLaunchBounce => dock::set_bool("LaunchBounce", !dock::get_bool("LaunchBounce", true)),
+        Op::DockSecondaryDocks => dock::set_bool("SecondaryDocks", !dock::get_bool("SecondaryDocks", true)),
+        Op::DockClockSeconds => dock::set_bool("ClockSeconds", !dock::clock_seconds()),
+        Op::DockClockShowDate => dock::set_bool("ClockShowDate", !dock::clock_show_date()),
+        Op::DockMenuBar => dock::set_bool("MenuBar", !dock::get_bool("MenuBar", true)),
+        Op::DockMenuBarSolid => dock::set_bool("MenuBarSolidWhenMaximized", !dock::get_bool("MenuBarSolidWhenMaximized", false)),
+        Op::DockBatteryPct => dock::set_bool("BatteryPercent", !dock::get_bool("BatteryPercent", false)),
+        Op::DockTrayIcons => dock::set_bool("TrayIcons", !dock::get_bool("TrayIcons", true)),
+        Op::DockHideTaskbar => dock::set_bool("HideTaskbar", !dock::get_bool("HideTaskbar", true)),
+        Op::DockRecents => dock::set_bool("ShowRecents", !dock::get_bool("ShowRecents", false)),
+        Op::DockWindowFan => dock::set_bool("WindowFan", !dock::get_bool("WindowFan", true)),
+        Op::DockDownloads => dock::set_bool("DownloadsStack", !dock::get_bool("DownloadsStack", false)),
+        Op::DockBatteries => dock::set_bool("DockBatteries", !dock::get_bool("DockBatteries", false)),
+        Op::DockBadges => dock::set_bool("Badges", !dock::get_bool("Badges", true)),
+        Op::DockWinSpotlight => dock::set_bool("WinKeySpotlight", !dock::get_bool("WinKeySpotlight", false)),
+        Op::DockSwitcher => dock::set_bool("AppSwitcher", !dock::get_bool("AppSwitcher", true)),
+        Op::DockSwitcherThisScreen => dock::set_bool("SwitcherThisScreen", !dock::get_bool("SwitcherThisScreen", false)),
+        Op::DockSwitcherPerWindow => dock::set_bool("SwitcherPerWindow", !dock::get_bool("SwitcherPerWindow", false)),
         _ => {}
     }
 }
@@ -1544,6 +1977,13 @@ unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                     bt::unpair(id, ping);
                 }
             }
+            Cmd::DockReset => {
+                if once_more(label) {
+                    dock::reset_defaults();
+                    frame(hwnd);
+                    say(t!("Настройки дока сброшены к значениям по умолчанию", "Dock settings reset to defaults", ja: "ドック設定をデフォルトに戻しました", pt: "Configurações do Dock redefinidas", zh: "已恢复程序坞默认设置").into());
+                }
+            }
             c => {
                 APP.with_borrow_mut(|a| a.armed = None);
                 match c {
@@ -1599,7 +2039,16 @@ unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                         ping();
                     }
                     Cmd::PickUpdate(id) => wu::pick(&id),
-                    Cmd::Uninstall(_) | Cmd::BtUnpair(_) => {}
+                    Cmd::DockDateTime => dock::open_datetime_settings(),
+                    Cmd::DockOpenConfig => dock::open_config_file(),
+                    Cmd::DockRestart => {
+                        if dock::restart_macdock() {
+                            say(t!("MacDock перезапускается…", "Restarting MacDock…", ja: "MacDock を再起動しています…", pt: "Reiniciando o MacDock…", zh: "正在重启 MacDock…").into());
+                        } else {
+                            say(t!("Не удалось найти topbar.exe", "Could not find topbar.exe", ja: "topbar.exe が見つかりませんでした", pt: "Não foi possível encontrar topbar.exe", zh: "找不到 topbar.exe").into());
+                        }
+                    }
+                    Cmd::Uninstall(_) | Cmd::BtUnpair(_) | Cmd::DockReset => {}
                 }
             }
         }
@@ -2298,8 +2747,8 @@ mod tests {
         assert_eq!(os_name("Windows 10 Pro", 26100), "Windows 11 Pro");
         assert_eq!(os_name("Windows 10 Pro", 19045), "Windows 10 Pro");
         assert_eq!(gb(16 << 30), "16.0 GB");
-        assert_eq!((page_for("ms-settings:about"), page_for("more"), page_for("ms-settings:display"), page_for("")), (9, 0, 0, 0));
-        assert_eq!((page_for("ms-settings:sound"), page_for("ms-settings:personalization-colors")), (1, 7));
+        assert_eq!((page_for("ms-settings:about"), page_for("more"), page_for("ms-settings:display"), page_for("")), (10, 0, 0, 0));
+        assert_eq!((page_for("ms-settings:sound"), page_for("ms-settings:personalization-colors"), page_for("dock")), (1, 7, DOCK_PAGE));
         assert_eq!((page_for("bluetooth"), page_for("apps"), page_for("update"), page_for("network")), (BT_PAGE, APPS_PAGE, WU_PAGE, NET_PAGE));
         assert_eq!((page_for("ms-settings:powersleep"), page_for("ms-settings:storagesense")), (2, 2));
     }

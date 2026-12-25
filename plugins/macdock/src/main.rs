@@ -227,6 +227,8 @@ pub enum Ev {
     RunDialog,
     /// Broadcast `WinRustStyleChanged` from winrust-common
     WinRustStyleChanged,
+    /// Broadcast `MacDockConfigChanged` from WinRust Settings Dock tab (live reload `%APPDATA%\MacDock\config.json`)
+    ConfigReloaded,
     /// Coalesced worker notification forwarded by MenuBar (`WM_APP + 50`)
     IslandData(u32, isize),
     /// Input/lifecycle event posted by `IslandOverlay`
@@ -250,6 +252,7 @@ fn ev_kind(e: &Ev) -> u32 {
         Ev::Settings(_) => 8,
         Ev::Spotlight => 9,
         Ev::WinRustStyleChanged => 10,
+        Ev::ConfigReloaded => 17,
         Ev::IslandData(..) => 11,
         Ev::Island(_) => 12,
         Ev::MinimizeEnd(_) => 13,
@@ -266,6 +269,10 @@ unsafe extern "system" fn sentinel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
     }
     if msg != 0 && msg == winrust_adapter::wm_style_changed() {
         push(Ev::WinRustStyleChanged);
+        return windows::Win32::Foundation::LRESULT(0);
+    }
+    if msg != 0 && msg == winrust_adapter::wm_config_changed() {
+        push(Ev::ConfigReloaded);
         return windows::Win32::Foundation::LRESULT(0);
     }
     if msg != 0 && msg == winrust_adapter::wm_dump_trace() {
@@ -644,6 +651,11 @@ impl App {
     /// The Settings panel, centred near the top of the screen. It stays up until closed with Esc or a click
     /// outside, so the dock can be watched while sliders move.
     fn open_settings(&mut self) {
+        // Prefer unified WinRust Settings (`rust-settings.exe dock`) when installed; fall back to the embedded window otherwise.
+        if winrust_adapter::open_rust_settings_dock() {
+            self.close_flyout();
+            return;
+        }
         if let Some(w) = self.win.as_mut().filter(|_| !self.win_widgets) {
             return w.raise();
         }
@@ -769,6 +781,70 @@ impl App {
         }
     }
 
+    /// Reloads `%APPDATA%\MacDock\config.json` live when WinRust Settings (Dock tab) saves changes.
+    fn reload_config_from_disk(&mut self) {
+        let Some(mut fresh) = config::read_disk().and_then(|v| Config::from_value(Some(v))) else {
+            return;
+        };
+        fresh.enforce_winrust_safety_invariants();
+        let old = self.dock.config().clone();
+        self.dock.update_config(|c| *c = fresh.clone());
+        if old.spotlight_hotkey_mode != fresh.spotlight_hotkey_mode {
+            self.apply_spotlight_hotkey();
+        }
+        if old.win_spotlight != fresh.win_spotlight {
+            winkey::set(fresh.win_spotlight);
+        }
+        if old.genie != fresh.genie {
+            if fresh.genie && self.genie.is_none() {
+                let mut g = genie::Genie::new();
+                g.start();
+                self.genie = Some(g);
+                self.sync_genie_z();
+            } else if !fresh.genie {
+                if let Some(mut g) = self.genie.take() {
+                    g.stop();
+                }
+            }
+        }
+        if old.interface_font != fresh.interface_font {
+            gfx::set_interface_font(&fresh.interface_font);
+        }
+        if old.language != fresh.language {
+            i18n::set(&fresh.language);
+        }
+        i18n::set_clock_options(&fresh.clock_format, fresh.clock_seconds, fresh.clock_show_date);
+        if old.hide_taskbar != fresh.hide_taskbar {
+            if fresh.hide_taskbar {
+                taskbar::hide();
+            } else {
+                taskbar::restore(false);
+            }
+        }
+        if let Some(b) = self.bar.as_mut() {
+            b.set_solid_option(fresh.menu_bar_solid);
+            b.set_light_mode(fresh.light_mode);
+            b.set_reduce_motion(fresh.reduce_motion);
+            b.set_option(menubar::BarOpt::BatteryPercent, fresh.battery_percent);
+            b.set_option(menubar::BarOpt::AiUsage, fresh.ai_usage);
+            b.set_option(menubar::BarOpt::TrayIcons, fresh.tray_icons);
+            b.redraw();
+        }
+        if let Some(isl) = self.island.as_mut() {
+            isl.set_reduce_motion(fresh.reduce_motion);
+            isl.invalidate();
+        }
+        if fresh.ai_usage && !old.ai_usage && fresh.menu_bar {
+            ai_usage::start(fresh.claude_limit_5h, fresh.claude_usage_oauth && winrust_adapter::is_claude_oauth_compiled(), || {});
+        }
+        self.dock.settings_changed(&old, true);
+        if old.secondary_docks != self.dock.cfg.secondary_docks {
+            self.reconcile_displays();
+        }
+        self.sync_config(self.dock.hwnd, true);
+        self.apply_genie_timing();
+    }
+
     fn on_settings(&mut self, ch: fly_settings::Change) -> bool {
         use fly_settings::{Change, Key};
         let old = self.dock.config().clone();
@@ -789,6 +865,10 @@ impl App {
             }
             Change::OpenConfig => {
                 let _ = winrust_adapter::open_config_unelevated();
+                return true;
+            }
+            Change::OpenDateTime => {
+                winrust_adapter::open_settings("ms-settings:dateandtime");
                 return true;
             }
             Change::ResetAnimations => {
@@ -858,6 +938,15 @@ impl App {
                     }
                     Key::MenuBarSolid => {
                         if let Some(b) = self.bar.as_mut() { b.set_solid_option(c.menu_bar_solid); }
+                    }
+                    Key::LightMode => {
+                        if let Some(b) = self.bar.as_mut() { b.set_light_mode(c.light_mode); }
+                        if let Some(isl) = self.island.as_mut() { isl.invalidate(); }
+                    }
+                    Key::ClockFormat | Key::ClockSeconds | Key::ClockShowDate => {
+                        i18n::set_clock_options(&c.clock_format, c.clock_seconds, c.clock_show_date);
+                        if let Some(b) = self.bar.as_mut() { b.redraw(); }
+                        if let Some(isl) = self.island.as_mut() { isl.invalidate(); }
                     }
                     Key::ReduceMotion => {
                         if let Some(b) = self.bar.as_mut() { b.set_reduce_motion(c.reduce_motion); }
@@ -1154,6 +1243,9 @@ impl App {
                 if let Some(isl) = self.island.as_mut() {
                     isl.invalidate();
                 }
+            }
+            Ev::ConfigReloaded => {
+                self.reload_config_from_disk();
             }
             Ev::IslandData(mask, _gen) => {
                 if let Some(isl) = self.island.as_mut() {
@@ -1573,6 +1665,7 @@ fn main() {
     }
     let cfg = Config::load();
     i18n::set(&cfg.language);
+    i18n::set_clock_options(&cfg.clock_format, cfg.clock_seconds, cfg.clock_show_date);
     gfx::set_interface_font(&cfg.interface_font);
     if low_integrity() {
         // Explorer refuses AppBars from a low-integrity process and %APPDATA% is read-only to it: this happens
@@ -1607,6 +1700,7 @@ Copy topbar.exe to a normal folder (for example %ProgramFiles%\\topbar) and star
     let bar = cfg.menu_bar.then(|| {
         let mut b = menubar::MenuBar::new(menubar::create_window(), cfg.tray_icons, cfg.ai_usage, cfg.battery_percent);
         b.set_solid_option(cfg.menu_bar_solid);
+        b.set_light_mode(cfg.light_mode);
         b.set_reduce_motion(cfg.reduce_motion);
         b
     });
