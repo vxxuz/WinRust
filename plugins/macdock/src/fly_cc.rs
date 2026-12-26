@@ -28,6 +28,109 @@ use crate::winrust_adapter::{log_diagnostic, spawn_guarded};
 const OFF: (u8, u8, u8, u8) = (255, 255, 255, 0x30);
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
+// Control Center appearance palettes:
+// - Dark Mode ON  -> pure transparent black (`rgba(0,0,0,184)`) with light ink.
+// - Dark Mode OFF -> translucent white frosted panel with dark ink.
+const CC_DARK_PANEL_FILL: (u8, u8, u8, u8) = (0x00, 0x00, 0x00, 0xB8);
+const CC_DARK_PANEL_RIM: (u8, u8, u8, u8) = (0xFF, 0xFF, 0xFF, 0x22);
+const CC_LIGHT_PANEL_FILL: (u8, u8, u8, u8) = (0xF5, 0xF5, 0xF8, 0xCC);
+const CC_LIGHT_PANEL_RIM: (u8, u8, u8, u8) = (0x00, 0x00, 0x00, 0x22);
+
+#[derive(Clone, Copy)]
+struct CcPal {
+    dark: bool,
+    tile_bg: (u8, u8, u8, u8),
+    tile_rim: (u8, u8, u8, u8),
+    off_circle: (u8, u8, u8, u8),
+    ink_pri: (u8, u8, u8, u8),
+    ink_sec: (u8, u8, u8, u8),
+    ink_muted: (u8, u8, u8, u8),
+    ink_off_glyph: (u8, u8, u8, u8),
+    ink_dim_glyph: (u8, u8, u8, u8),
+    hover_bg: (u8, u8, u8, u8),
+    hover_soft: (u8, u8, u8, u8),
+    divider: (u8, u8, u8, u8),
+    slider_track: (u8, u8, u8, u8),
+    slider_fill: (u8, u8, u8, u8),
+    slider_rim: Option<(u8, u8, u8, u8)>,
+    slider_glyph: (u8, u8, u8, u8),
+    footer_bg: (u8, u8, u8, u8),
+    footer_hov: (u8, u8, u8, u8),
+    dual_ring: (u8, u8, u8, u8),
+    vpn_ink: (u8, u8, u8, u8),
+    saver_ink: (u8, u8, u8, u8),
+    bat_outline: (u8, u8, u8, u8),
+    bat_track: (u8, u8, u8, u8),
+    note_box_bg: (u8, u8, u8, u8),
+    note_box_rim: (u8, u8, u8, u8),
+    eth_card_bg: (u8, u8, u8, u8),
+    eth_card_rim: (u8, u8, u8, u8),
+}
+
+fn cc_pal(dark: bool) -> CcPal {
+    if dark {
+        CcPal {
+            dark: true,
+            tile_bg: (255, 255, 255, 0x16),
+            tile_rim: (255, 255, 255, 0x18),
+            off_circle: OFF,
+            ink_pri: white(0xF2),
+            ink_sec: white(0x99),
+            ink_muted: white(0x80),
+            ink_off_glyph: white(0xFF),
+            ink_dim_glyph: white(0x80),
+            hover_bg: white(0x1C),
+            hover_soft: white(0x10),
+            divider: white(0x1A),
+            slider_track: OFF,
+            slider_fill: white(0xFF),
+            slider_rim: None,
+            slider_glyph: (0x45, 0x45, 0x4A, 0xFF),
+            footer_bg: white(0x14),
+            footer_hov: white(0x22),
+            dual_ring: (0x08, 0x08, 0x0A, 0xFF),
+            vpn_ink: (0x93, 0xC5, 0xFD, 0xFF),
+            saver_ink: (0xFF, 0xD6, 0x8A, 0xF2),
+            bat_outline: white(0xCC),
+            bat_track: white(0x26),
+            note_box_bg: white(0x0F),
+            note_box_rim: white(0x1A),
+            eth_card_bg: white(0x12),
+            eth_card_rim: white(0x14),
+        }
+    } else {
+        CcPal {
+            dark: false,
+            tile_bg: (255, 255, 255, 0xB8),
+            tile_rim: (0, 0, 0, 0x16),
+            off_circle: (0, 0, 0, 0x18),
+            ink_pri: (0x14, 0x14, 0x18, 0xF2),
+            ink_sec: (0x3A, 0x3A, 0x44, 0xC8),
+            ink_muted: (0x52, 0x52, 0x5C, 0xC4),
+            ink_off_glyph: (0x1E, 0x1E, 0x24, 0xE6),
+            ink_dim_glyph: (0x4A, 0x4A, 0x54, 0xB0),
+            hover_bg: (0, 0, 0, 0x12),
+            hover_soft: (0, 0, 0, 0x0C),
+            divider: (0, 0, 0, 0x18),
+            slider_track: (0, 0, 0, 0x18),
+            slider_fill: (255, 255, 255, 0xF8),
+            slider_rim: Some((0, 0, 0, 0x1A)),
+            slider_glyph: (0x3C, 0x3C, 0x44, 0xFF),
+            footer_bg: (0, 0, 0, 0x0E),
+            footer_hov: (0, 0, 0, 0x18),
+            dual_ring: (0xF2, 0xF2, 0xF6, 0xFF),
+            vpn_ink: (0x00, 0x5A, 0xB5, 0xFF),
+            saver_ink: (0x8A, 0x4B, 0x00, 0xF2),
+            bat_outline: (0x28, 0x28, 0x30, 0xCC),
+            bat_track: (0, 0, 0, 0x1A),
+            note_box_bg: (255, 255, 255, 0x98),
+            note_box_rim: (0, 0, 0, 0x18),
+            eth_card_bg: (255, 255, 255, 0xB8),
+            eth_card_rim: (0, 0, 0, 0x16),
+        }
+    }
+}
+
 // Hit-test IDs strictly in 1..=116 (disjoint from WifiPane >= 200).
 const ID_WIFI_DOT: u32 = 1;
 const ID_WIFI_TEXT: u32 = 2;
@@ -353,6 +456,18 @@ impl Content for ControlCenter {
         (10.0, 10.0)
     }
 
+    fn panel_fill(&self) -> Option<(u8, u8, u8, u8)> {
+        Some(if self.dark { CC_DARK_PANEL_FILL } else { CC_LIGHT_PANEL_FILL })
+    }
+
+    fn panel_rim(&self) -> Option<(u8, u8, u8, u8)> {
+        Some(if self.dark { CC_DARK_PANEL_RIM } else { CC_LIGHT_PANEL_RIM })
+    }
+
+    fn setting_changed(&mut self) {
+        self.dark = sysctl::dark();
+    }
+
     fn period_ms(&self) -> u32 {
         2000
     }
@@ -399,6 +514,7 @@ impl Content for ControlCenter {
     }
 
     fn tick(&mut self) {
+        self.dark = sysctl::dark();
         let now = Instant::now();
         if matches!(self.page, Page::Main | Page::Network) && !lock_unpoisoned(&self.st).net.wifi_toggling {
             if let Some(guard) = self.net_gate.try_acquire(now) {
@@ -672,7 +788,7 @@ impl Content for ControlCenter {
 }
 
 impl ControlCenter {
-    fn draw_net_toggle(&self, ui: &mut Ui, st: &State, x: f32, y: f32, w: f32) {
+    fn draw_net_toggle(&self, ui: &mut Ui, st: &State, pal: &CcPal, x: f32, y: f32, w: f32) {
         let row_h = 32.0;
         let cy = y + row_h / 2.0;
         let cx = x + 14.0;
@@ -683,11 +799,13 @@ impl ControlCenter {
         let circle_c = match view.circle {
             NetTileCircle::Accent => rgba4(COLOR_NET_ETHERNET),
             NetTileCircle::Limited => rgba4(COLOR_NET_LIMITED),
-            NetTileCircle::Off => OFF,
+            NetTileCircle::Off => pal.off_circle,
             NetTileCircle::Busy => (0x0A, 0x84, 0xFF, 0x99),
         };
         let glyph_c = if view.dark_glyph {
             rgba4(COLOR_NET_LIMITED_ON)
+        } else if matches!(view.circle, NetTileCircle::Off) {
+            pal.ink_off_glyph
         } else {
             white(0xFF)
         };
@@ -700,8 +818,8 @@ impl ControlCenter {
                 ui.net_bang(cx + 6.5, cy - 4.8, 9.6, glyph_c);
             }
             NetTileIcon::LanOff => {
-                ui.glyph(cx, cy, '\u{E839}', 13.0, white(0x80));
-                ui.line(cx - 5.5, cy - 5.5, cx + 5.5, cy + 5.5, 1.4, white(0xE0));
+                ui.glyph(cx, cy, '\u{E839}', 13.0, pal.ink_dim_glyph);
+                ui.line(cx - 5.5, cy - 5.5, cx + 5.5, cy + 5.5, 1.4, pal.ink_off_glyph);
             }
             NetTileIcon::WifiBars(bars) => {
                 ui.wifi_colored(cx - 7.5, cy - 6.0, 15.0, 11.0, bars, false, glyph_c);
@@ -711,10 +829,15 @@ impl ControlCenter {
                 ui.net_bang(cx + 6.8, cy - 4.8, 9.6, glyph_c);
             }
             NetTileIcon::WifiIdle => {
-                ui.wifi_colored(cx - 7.5, cy - 6.0, 15.0, 11.0, 3, false, white(0x80));
+                ui.wifi_colored(cx - 7.5, cy - 6.0, 15.0, 11.0, 3, false, pal.ink_dim_glyph);
             }
             NetTileIcon::WifiSlashed => {
-                ui.wifi_slashed(cx - 7.5, cy - 6.0, 15.0, 11.0);
+                if pal.dark {
+                    ui.wifi_slashed(cx - 7.5, cy - 6.0, 15.0, 11.0);
+                } else {
+                    ui.wifi_colored(cx - 7.5, cy - 6.0, 15.0, 11.0, 3, true, pal.ink_dim_glyph);
+                    ui.line(cx - 6.0, cy - 5.0, cx + 6.0, cy + 5.0, 1.4, pal.ink_off_glyph);
+                }
             }
             NetTileIcon::WifiBusy => {
                 fly_wifi::spinner(ui, cx, cy, self.born.elapsed().as_secs_f32());
@@ -728,7 +851,7 @@ impl ControlCenter {
                 DualWifiDot::Off => rgba4(COLOR_NET_DUAL_WIFI_OFF),
                 DualWifiDot::Hidden => unreachable!(),
             };
-            ui.circle(dx, dy, 4.75, (0x1C, 0x1C, 0x1F, 0xFF));
+            ui.circle(dx, dy, 4.75, pal.dual_ring);
             ui.circle(dx, dy, 4.0, dot_c);
         }
 
@@ -747,18 +870,19 @@ impl ControlCenter {
         let tx = x + 28.0 + 9.0;
         let (h1, h2) = (ui.line_h(12.5, 600), ui.line_h(11.0, 400));
         let ty = cy - (h1 + h2) / 2.0;
-        ui.text(tx, ty, title, 12.5, 600, white(0xF2), w - (tx - x));
-        ui.text(tx, ty + h1, &sub, 11.0, 400, white(0x99), w - (tx - x));
+        ui.text(tx, ty, title, 12.5, 600, pal.ink_pri, w - (tx - x));
+        ui.text(tx, ty + h1, &sub, 11.0, 400, pal.ink_sec, w - (tx - x));
     }
 
     fn draw_main(&mut self, ui: &mut Ui, st: &State) -> f32 {
+        let pal = cc_pal(self.dark);
         let w = ui.w;
         let col = (w - 8.0) / 2.0;
         let row_h = 32.0;
 
         let right_h = 2.0 * (10.0 + row_h + 10.0) + 8.0;
-        tile(ui, 0.0, 0.0, col, right_h);
-        self.draw_net_toggle(ui, st, 10.0, 10.0, col - 20.0);
+        tile(ui, &pal, 0.0, 0.0, col, right_h);
+        self.draw_net_toggle(ui, st, &pal, 10.0, 10.0, col - 20.0);
 
         let bt_sub = match st.bt {
             None if st.bt_looked => crate::i18n::t("Unavailable"),
@@ -768,6 +892,7 @@ impl ControlCenter {
         };
         toggle(
             ui,
+            &pal,
             10.0,
             10.0 + row_h + 10.0,
             col - 20.0,
@@ -781,9 +906,10 @@ impl ControlCenter {
 
         let rx = col + 8.0;
         let th = 10.0 + row_h + 10.0;
-        tile(ui, rx, 0.0, col, th);
+        tile(ui, &pal, rx, 0.0, col, th);
         toggle(
             ui,
+            &pal,
             rx + 10.0,
             10.0,
             col - 20.0,
@@ -794,7 +920,7 @@ impl ControlCenter {
             ID_DARK,
             ID_DARK,
         );
-        tile(ui, rx, th + 8.0, col, th);
+        tile(ui, &pal, rx, th + 8.0, col, th);
         let mode = crate::i18n::t(sysctl::POWER_MODES[self.power].0);
         let saver = st.saver.unwrap_or(self.saver);
         let bat = st.battery;
@@ -811,15 +937,19 @@ impl ControlCenter {
             0 => '\u{EC0A}',
             _ => '\u{E945}',
         };
+        let power_active = self.power != 1 || saver;
         let (p_circle, p_glyph, p_sub_c) = if bat_crit {
             (rgba4(COLOR_BADGE_RED), rgba4(COLOR_INK_DARK_PRIMARY), rgba4(COLOR_POWER_DANGER_INK))
         } else if bat_low {
-            (rgba4(COLOR_TINT_ORANGE), rgba4(COLOR_INK_DARK_PRIMARY), white(0x99))
+            (rgba4(COLOR_TINT_ORANGE), rgba4(COLOR_INK_DARK_PRIMARY), pal.ink_sec)
+        } else if power_active {
+            (ACCENT4, white(0xFF), pal.ink_sec)
         } else {
-            (if self.power != 1 || saver { ACCENT4 } else { OFF }, white(0xFF), white(0x99))
+            (pal.off_circle, pal.ink_off_glyph, pal.ink_sec)
         };
         toggle_styled(
             ui,
+            &pal,
             rx + 10.0,
             th + 8.0 + 10.0,
             col - 20.0,
@@ -845,25 +975,25 @@ impl ControlCenter {
                 continue;
             }
             let h = 10.0 + title_h + 8.0 + 26.0 + 10.0;
-            tile(ui, 0.0, y, w, h);
+            tile(ui, &pal, 0.0, y, w, h);
             if ui.hit(text_id, 4.0, y + 4.0, w - 8.0, title_h + 12.0) {
-                ui.fill(4.0, y + 4.0, w - 8.0, title_h + 12.0, 8.0, white(0x10));
+                ui.fill(4.0, y + 4.0, w - 8.0, title_h + 12.0, 8.0, pal.hover_soft);
             }
-            ui.text(12.0, y + 10.0, crate::i18n::t(title), 12.5, 600, white(0xF2), 0.0);
-            ui.glyph(w - 16.0, y + 10.0 + title_h / 2.0, '\u{E76C}', 9.0, white(0x80));
+            ui.text(12.0, y + 10.0, crate::i18n::t(title), 12.5, 600, pal.ink_pri, 0.0);
+            ui.glyph(w - 16.0, y + 10.0 + title_h / 2.0, '\u{E76C}', 9.0, pal.ink_muted);
             let sy = y + 10.0 + title_h + 8.0;
             let v = self.drag.filter(|d| d.0 == id).map(|d| d.1).or(v).unwrap_or(0.0);
             let g = if id == ID_BRIGHT { '\u{E706}' } else { vol_glyph(v) };
-            slider(ui, id, 10.0, sy, SLIDER_W, v, g);
+            slider(ui, &pal, id, 10.0, sy, SLIDER_W, v, g);
             y += h + 8.0;
         }
 
         // now playing
         if let Some(m) = &st.media {
             let h = 60.0;
-            tile(ui, 0.0, y, w, h);
+            tile(ui, &pal, 0.0, y, w, h);
             let (ax, ay) = (10.0, y + 10.0);
-            ui.fill(ax, ay, 40.0, 40.0, 7.0, OFF);
+            ui.fill(ax, ay, 40.0, 40.0, 7.0, pal.off_circle);
             if let Some(a) = &m.art {
                 let side = a.width().min(a.height()) as f32;
                 let (sw, sh) = (40.0 * a.width() as f32 / side, 40.0 * a.height() as f32 / side);
@@ -874,8 +1004,8 @@ impl ControlCenter {
             let tw = w - tx - ctrl_w - 10.0 - 6.0;
             let (h1, h2) = (ui.line_h(13.0, 600), ui.line_h(11.5, 400));
             let ty = y + (h - h1 - h2) / 2.0;
-            ui.text(tx, ty, &m.title, 13.0, 600, white(0xF2), tw);
-            ui.text(tx, ty + h1, &m.artist, 11.5, 400, white(0x99), tw);
+            ui.text(tx, ty, &m.title, 13.0, 600, pal.ink_pri, tw);
+            ui.text(tx, ty + h1, &m.artist, 11.5, 400, pal.ink_sec, tw);
             let mut bx = w - 10.0 - ctrl_w;
             for (id, g, size) in [
                 (ID_PREV, '\u{E892}', 13.0),
@@ -884,9 +1014,9 @@ impl ControlCenter {
             ] {
                 let by = y + (h - 28.0) / 2.0;
                 if ui.hit(id, bx, by, 28.0, 28.0) {
-                    ui.fill(bx, by, 28.0, 28.0, 14.0, white(0x1C));
+                    ui.fill(bx, by, 28.0, 28.0, 14.0, pal.hover_bg);
                 }
-                ui.glyph(bx + 14.0, by + 14.0, g, size, white(0xF2));
+                ui.glyph(bx + 14.0, by + 14.0, g, size, pal.ink_pri);
                 bx += 28.0;
             }
             y += h + 8.0;
@@ -896,11 +1026,11 @@ impl ControlCenter {
         let fh = 32.0;
         let fw = (w - 8.0) / 2.0;
         if ui.hit(ID_WINRUST_SETTINGS, 0.0, y, fw, fh) {
-            ui.fill(0.0, y, fw, fh, 10.0, white(0x20));
+            ui.fill(0.0, y, fw, fh, 10.0, pal.footer_hov);
         } else {
-            ui.fill(0.0, y, fw, fh, 10.0, white(0x13));
+            ui.fill(0.0, y, fw, fh, 10.0, pal.footer_bg);
         }
-        ui.text_mid(10.0, y + fh / 2.0, crate::i18n::t("System Settings"), 11.5, 500, white(0xF2), fw - 20.0);
+        ui.text_mid(10.0, y + fh / 2.0, crate::i18n::t("System Settings"), 11.5, 500, pal.ink_pri, fw - 20.0);
         let fx = fw + 8.0;
         let md_bg = if ui.hit(ID_MACDOCK_SETTINGS, fx, y, fw, fh) {
             rgba4(COLOR_ACCENT_BLUE_HOVER_HC)
@@ -913,31 +1043,32 @@ impl ControlCenter {
     }
 
     fn draw_network(&mut self, ui: &mut Ui, snap: &NetSnapshot) -> f32 {
+        let pal = cc_pal(self.dark);
         let w = ui.w;
-        let mut y = header(ui, crate::i18n::t("Network"));
+        let mut y = header(ui, &pal, crate::i18n::t("Network"));
         let has_wifi = snap.wifi_radio.is_present();
         let show_eth = snap.ethernet != LinkLevel::None || (snap.has_any_adapter && !has_wifi);
 
         if snap.vpn_active && !show_eth {
-            draw_vpn_pill(ui, w - 53.0, 4.0);
+            draw_vpn_pill(ui, &pal, w - 53.0, 4.0);
         }
 
         if show_eth {
             if has_wifi {
-                ui.text(10.0, y, crate::i18n::t("Ethernet"), 11.5, 600, white(0x80), 0.0);
+                ui.text(10.0, y, crate::i18n::t("Ethernet"), 11.5, 600, pal.ink_muted, 0.0);
                 y += 18.0;
             } else {
                 y += 2.0;
             }
             let ch = 42.0;
-            ui.fill(0.0, y, w, ch, 10.0, white(0x12));
-            ui.outline(0.0, y, w, ch, 10.0, 0.8, white(0x14));
+            ui.fill(0.0, y, w, ch, 10.0, pal.eth_card_bg);
+            ui.outline(0.0, y, w, ch, 10.0, 0.8, pal.eth_card_rim);
             let cy = y + ch / 2.0;
             let (ec, eg, esub) = match snap.ethernet {
                 LinkLevel::Internet => (rgba4(COLOR_NET_ETHERNET), white(0xFF), "Connected"),
                 LinkLevel::Constrained => (rgba4(COLOR_NET_LIMITED), rgba4(COLOR_NET_LIMITED_ON), "Action needed"),
                 LinkLevel::Local => (rgba4(COLOR_NET_LIMITED), rgba4(COLOR_NET_LIMITED_ON), "No internet"),
-                LinkLevel::None => (OFF, white(0xFF), "Disconnected"),
+                LinkLevel::None => (pal.off_circle, pal.ink_off_glyph, "Disconnected"),
             };
             ui.circle(24.0, cy, 13.0, ec);
             ui.glyph(24.0, cy, '\u{E839}', 12.0, eg);
@@ -945,10 +1076,10 @@ impl ControlCenter {
             let right_pad = if snap.vpn_active { 62.0 } else { 12.0 };
             let (h1, h2) = (ui.line_h(12.5, 500), ui.line_h(11.0, 400));
             let ty = cy - (h1 + h2) / 2.0;
-            ui.text(tx, ty, crate::i18n::t("Ethernet"), 12.5, 500, white(0xF2), w - tx - right_pad);
-            ui.text(tx, ty + h1, crate::i18n::t(esub), 11.0, 400, white(0x99), w - tx - right_pad);
+            ui.text(tx, ty, crate::i18n::t("Ethernet"), 12.5, 500, pal.ink_pri, w - tx - right_pad);
+            ui.text(tx, ty + h1, crate::i18n::t(esub), 11.0, 400, pal.ink_sec, w - tx - right_pad);
             if snap.vpn_active {
-                draw_vpn_pill(ui, w - 53.0, y + 11.0);
+                draw_vpn_pill(ui, &pal, w - 53.0, y + 11.0);
             }
             y += ch;
         }
@@ -956,28 +1087,28 @@ impl ControlCenter {
         if has_wifi {
             if show_eth {
                 y += 8.0;
-                ui.fill(6.0, y, w - 12.0, 1.0, 0.0, white(0x1A));
+                ui.fill(6.0, y, w - 12.0, 1.0, 0.0, pal.divider);
                 y += 8.0;
             }
-            y = self.wifi.draw_embedded(ui, y, snap.wifi_toggling);
+            y = self.wifi.draw_embedded(ui, y, snap.wifi_toggling, self.dark);
         } else {
             y += 8.0;
             let bh = 40.0;
-            ui.fill(0.0, y, w, bh, 8.0, white(0x0F));
-            ui.outline(0.0, y, w, bh, 8.0, 0.8, white(0x1A));
+            ui.fill(0.0, y, w, bh, 8.0, pal.note_box_bg);
+            ui.outline(0.0, y, w, bh, 8.0, 0.8, pal.note_box_rim);
             let l1 = if snap.ethernet != LinkLevel::None {
                 "Wi-Fi unavailable · using Ethernet"
             } else {
                 "Wi-Fi unavailable"
             };
-            ui.text_mid(12.0, y + 14.0, crate::i18n::t(l1), 11.0, 500, white(0xD9), w - 24.0);
+            ui.text_mid(12.0, y + 14.0, crate::i18n::t(l1), 11.0, 500, pal.ink_pri, w - 24.0);
             ui.text_mid(
                 12.0,
                 y + 28.0,
                 crate::i18n::t("Wi-Fi adapter not detected."),
                 10.5,
                 400,
-                white(0x8F),
+                pal.ink_sec,
                 w - 24.0,
             );
             y += bh;
@@ -988,18 +1119,19 @@ impl ControlCenter {
         } else {
             "Network Settings…"
         };
-        footer(ui, y, w, crate::i18n::t(footer_key))
+        footer(ui, &pal, y, w, crate::i18n::t(footer_key))
     }
 
     fn draw_power(&mut self, ui: &mut Ui, st: &State) -> f32 {
+        let pal = cc_pal(self.dark);
         let w = ui.w;
-        let mut y = header(ui, crate::i18n::t("Power Mode"));
+        let mut y = header(ui, &pal, crate::i18n::t("Power Mode"));
 
         if st.battery.present {
             let b = st.battery;
             let card_h = 84.0;
-            tile(ui, 0.0, y, w, card_h);
-            ui.text_mid(12.0, y + 14.0, crate::i18n::t("Battery"), 12.0, 600, white(0xF2), 0.0);
+            tile(ui, &pal, 0.0, y, w, card_h);
+            ui.text_mid(12.0, y + 14.0, crate::i18n::t("Battery"), 12.0, 600, pal.ink_pri, 0.0);
 
             let (chip_c, chip_key) = if b.charging {
                 (rgba4(COLOR_TINT_GREEN), "Charging")
@@ -1021,8 +1153,8 @@ impl ControlCenter {
 
             // Row 2: vector battery icon (34x16), optional percentage, remaining time
             let iy = y + 34.0;
-            ui.outline(12.0, iy, 30.5, 16.0, 3.2, 1.4, white(0xCC));
-            ui.fill(43.5, iy + 4.8, 2.5, 6.4, 1.0, white(0xCC));
+            ui.outline(12.0, iy, 30.5, 16.0, 3.2, 1.4, pal.bat_outline);
+            ui.fill(43.5, iy + 4.8, 2.5, 6.4, 1.0, pal.bat_outline);
             let frac = (b.percent as f32 / 100.0).clamp(0.0, 1.0);
             let inner_w = (26.5 * frac).max(if b.percent > 0 { 2.0 } else { 0.0 });
             ui.fill(14.0, iy + 2.0, inner_w, 12.0, 1.6, chip_c);
@@ -1030,19 +1162,19 @@ impl ControlCenter {
             let mut left_end = 52.0;
             if self.show_battery_pct {
                 let pct_s = format!("{}%", b.percent);
-                let pw = ui.text_mid(54.0, y + 42.0, &pct_s, 22.0, 600, white(0xFF), 0.0);
+                let pw = ui.text_mid(54.0, y + 42.0, &pct_s, 22.0, 600, pal.ink_pri, 0.0);
                 left_end = 54.0 + pw + 8.0;
             }
             let time_s = format_battery_time(&b);
             let time_max = (w - 12.0 - left_end).max(40.0);
             let tw = ui.text_w(&time_s, 9.8, 400).min(time_max);
-            ui.text_mid(w - 12.0 - tw, y + 42.0, &time_s, 9.8, 400, white(0x99), time_max);
+            ui.text_mid(w - 12.0 - tw, y + 42.0, &time_s, 9.8, 400, pal.ink_sec, time_max);
 
             // Row 3: progress bar (265x6) with 10% and 20% threshold ticks
             let bx = 12.0;
             let bw = (w - 24.0).max(40.0);
             let by = y + 66.0;
-            ui.fill(bx, by, bw, 6.0, 3.0, white(0x26));
+            ui.fill(bx, by, bw, 6.0, 3.0, pal.bat_track);
             let fw = (bw * frac).max(if b.percent > 0 { 4.0 } else { 0.0 });
             ui.fill(bx, by, fw, 6.0, 3.0, chip_c);
             ui.line(bx + bw * 0.10, by - 2.0, bx + bw * 0.10, by + 8.0, 0.9, (0xFF, 0x45, 0x3A, 0xAA));
@@ -1053,14 +1185,14 @@ impl ControlCenter {
 
         for (i, (name, _)) in sysctl::POWER_MODES.iter().enumerate() {
             let g = ['\u{EC0A}', '\u{E83F}', '\u{E945}'][i];
-            y += choice_row(ui, ID_PM + i as u32, y, w, g, crate::i18n::t(name), None, self.power == i);
+            y += choice_row(ui, &pal, ID_PM + i as u32, y, w, g, crate::i18n::t(name), None, self.power == i);
         }
         if st.saver.unwrap_or(self.saver) {
             y += 6.0;
             let bh = 40.0;
             ui.fill(0.0, y, w, bh, 8.0, (0xFF, 0x9F, 0x0A, 0x26));
             ui.outline(0.0, y, w, bh, 8.0, 0.9, (0xFF, 0x9F, 0x0A, 0x73));
-            let ink = (0xFF, 0xD6, 0x8A, 0xF2);
+            let ink = pal.saver_ink;
             ui.glyph(16.0, y + bh / 2.0, '\u{EC0A}', 11.5, ink);
             let msg = crate::i18n::t("Energy Saver is on, so Windows runs at Efficiency until it turns off.");
             let max_w = (w - 40.0).max(80.0);
@@ -1073,19 +1205,20 @@ impl ControlCenter {
             }
             y += bh;
         }
-        footer(ui, y, w, crate::i18n::t("Power Settings…"))
+        footer(ui, &pal, y, w, crate::i18n::t("Power Settings…"))
     }
 
     fn draw_sound(&mut self, ui: &mut Ui, st: &State) -> f32 {
+        let pal = cc_pal(self.dark);
         let w = ui.w;
-        let mut y = header(ui, crate::i18n::t("Sound"));
+        let mut y = header(ui, &pal, crate::i18n::t("Sound"));
         let v = self.drag.filter(|d| d.0 == ID_VOL).map(|d| d.1).or(st.volume).unwrap_or(0.0);
-        slider(ui, ID_VOL, 10.0, y, SLIDER_W, v, vol_glyph(v));
+        slider(ui, &pal, ID_VOL, 10.0, y, SLIDER_W, v, vol_glyph(v));
         y += 26.0 + 12.0;
-        y = section(ui, y, crate::i18n::t("Output"));
+        y = section(ui, &pal, y, crate::i18n::t("Output"));
         match &st.outputs {
-            None => y += note(ui, y, w, crate::i18n::t("Loading…")),
-            Some(o) if o.is_empty() => y += note(ui, y, w, crate::i18n::t("No output devices")),
+            None => y += note(ui, &pal, y, w, crate::i18n::t("Loading…")),
+            Some(o) if o.is_empty() => y += note(ui, &pal, y, w, crate::i18n::t("No output devices")),
             Some(outs) => {
                 for (i, o) in outs.iter().take(MAX_ROWS).enumerate() {
                     let n = o.name.to_lowercase();
@@ -1094,33 +1227,34 @@ impl ControlCenter {
                     } else {
                         '\u{E767}'
                     };
-                    y += choice_row(ui, ID_OUT + i as u32, y, w, g, &o.name, None, o.default);
+                    y += choice_row(ui, &pal, ID_OUT + i as u32, y, w, g, &o.name, None, o.default);
                 }
             }
         }
-        footer(ui, y, w, crate::i18n::t("Sound Settings…"))
+        footer(ui, &pal, y, w, crate::i18n::t("Sound Settings…"))
     }
 
     fn draw_display(&mut self, ui: &mut Ui, st: &State) -> f32 {
+        let pal = cc_pal(self.dark);
         let w = ui.w;
-        let mut y = header(ui, crate::i18n::t("Display"));
+        let mut y = header(ui, &pal, crate::i18n::t("Display"));
         let lh = ui.line_h(11.5, 600);
         let mut any = false;
         if let Some(b) = st.brightness {
             any = true;
-            ui.text(10.0, y, crate::i18n::t("Built-in Display"), 11.5, 600, white(0x99), w - 20.0);
+            ui.text(10.0, y, crate::i18n::t("Built-in Display"), 11.5, 600, pal.ink_sec, w - 20.0);
             y += lh + 4.0;
             let v = self.drag.filter(|d| d.0 == ID_BRIGHT).map(|d| d.1).unwrap_or(b);
-            slider(ui, ID_BRIGHT, 10.0, y, SLIDER_W, v, '\u{E706}');
+            slider(ui, &pal, ID_BRIGHT, 10.0, y, SLIDER_W, v, '\u{E706}');
             y += 26.0 + 10.0;
         }
         for (i, m) in st.monitors.iter().flatten().take(MAX_ROWS).enumerate() {
             any = true;
             let id = ID_MON + i as u32;
-            ui.text(10.0, y, &m.name, 11.5, 600, white(0x99), w - 20.0);
+            ui.text(10.0, y, &m.name, 11.5, 600, pal.ink_sec, w - 20.0);
             y += lh + 4.0;
             let v = self.drag.filter(|d| d.0 == id).map(|d| d.1).unwrap_or(m.level as f32 / 100.0);
-            slider(ui, id, 10.0, y, SLIDER_W, v, '\u{E706}');
+            slider(ui, &pal, id, 10.0, y, SLIDER_W, v, '\u{E706}');
             y += 26.0 + 10.0;
         }
         if !any {
@@ -1129,34 +1263,37 @@ impl ControlCenter {
             } else {
                 "This display's brightness can't be changed from Windows (DDC/CI is off or unsupported)."
             };
-            y += note(ui, y, w, crate::i18n::t(msg));
+            y += note(ui, &pal, y, w, crate::i18n::t(msg));
         }
         y += 2.0;
         let rh = 32.0;
-        ui.row(ID_DARK, 0.0, y, w, rh);
-        ui.glyph(22.0, y + rh / 2.0, '\u{E708}', 13.0, white(0xF2));
-        ui.text_mid(42.0, y + rh / 2.0, crate::i18n::t("Dark Mode"), 12.5, 500, white(0xF2), w - 42.0 - 52.0);
-        ui.switch(ID_DARK, w - 10.0 - 36.0, y + (rh - 20.0) / 2.0, self.dark);
+        if ui.hit(ID_DARK, 0.0, y, w, rh) {
+            ui.fill(0.0, y, w, rh, 8.0, pal.hover_bg);
+        }
+        ui.glyph(22.0, y + rh / 2.0, '\u{E708}', 13.0, pal.ink_pri);
+        ui.text_mid(42.0, y + rh / 2.0, crate::i18n::t("Dark Mode"), 12.5, 500, pal.ink_pri, w - 42.0 - 52.0);
+        cc_switch(ui, &pal, ID_DARK, w - 10.0 - 36.0, y + (rh - 20.0) / 2.0, self.dark);
         y += rh;
-        footer(ui, y, w, crate::i18n::t("Display Settings…"))
+        footer(ui, &pal, y, w, crate::i18n::t("Display Settings…"))
     }
 
     fn draw_bluetooth(&mut self, ui: &mut Ui, st: &State) -> f32 {
+        let pal = cc_pal(self.dark);
         let w = ui.w;
-        let mut y = header(ui, crate::i18n::t("Bluetooth"));
+        let mut y = header(ui, &pal, crate::i18n::t("Bluetooth"));
         if let Some(on) = st.bt {
-            ui.switch(ID_BT_DOT, w - 10.0 - 36.0, 4.0, on);
+            cc_switch(ui, &pal, ID_BT_DOT, w - 10.0 - 36.0, 4.0, on);
         }
         match st.bt {
-            None if st.bt_looked => y += note(ui, y, w, crate::i18n::t("No Bluetooth adapter found.")),
-            None => y += note(ui, y, w, crate::i18n::t("Loading…")),
-            Some(false) => y += note(ui, y, w, crate::i18n::t("Bluetooth is off.")),
+            None if st.bt_looked => y += note(ui, &pal, y, w, crate::i18n::t("No Bluetooth adapter found.")),
+            None => y += note(ui, &pal, y, w, crate::i18n::t("Loading…")),
+            Some(false) => y += note(ui, &pal, y, w, crate::i18n::t("Bluetooth is off.")),
             Some(true) => {
-                y = section(ui, y, crate::i18n::t("My Devices"));
+                y = section(ui, &pal, y, crate::i18n::t("My Devices"));
                 let batt = crate::wireless::devices().0;
                 match &st.bt_devs {
-                    None => y += note(ui, y, w, crate::i18n::t("Looking for devices…")),
-                    Some(d) if d.is_empty() => y += note(ui, y, w, crate::i18n::t("No paired devices")),
+                    None => y += note(ui, &pal, y, w, crate::i18n::t("Looking for devices…")),
+                    Some(d) if d.is_empty() => y += note(ui, &pal, y, w, crate::i18n::t("No paired devices")),
                     Some(devs) => {
                         for (i, d) in devs.iter().take(MAX_ROWS).enumerate() {
                             let mut sub = crate::i18n::t(if d.connected { "Connected" } else { "Not Connected" }).to_string();
@@ -1180,21 +1317,30 @@ impl ControlCenter {
                             } else {
                                 '\u{E702}'
                             };
-                            y += choice_row(ui, ID_BT_DEV + i as u32, y, w, g, &d.name, Some(&sub), d.connected);
+                            y += choice_row(ui, &pal, ID_BT_DEV + i as u32, y, w, g, &d.name, Some(&sub), d.connected);
                         }
                     }
                 }
             }
         }
-        footer(ui, y, w, crate::i18n::t("Bluetooth Settings…"))
+        footer(ui, &pal, y, w, crate::i18n::t("Bluetooth Settings…"))
     }
 }
 
-fn draw_vpn_pill(ui: &mut Ui, x: f32, y: f32) {
+fn cc_switch(ui: &mut Ui, pal: &CcPal, id: u32, x: f32, y: f32, on: bool) {
+    ui.hit(id, x, y, 36.0, 20.0);
+    let track = if on { ACCENT4 } else if pal.dark { white(0x40) } else { (0, 0, 0, 0x26) };
+    ui.fill(x, y, 36.0, 20.0, 10.0, track);
+    let kx = if on { x + 36.0 - 18.0 } else { x + 2.0 };
+    ui.circle(kx + 8.0, y + 11.0, 8.0, (0, 0, 0, 0x30));
+    ui.circle(kx + 8.0, y + 10.0, 8.0, white(255));
+}
+
+fn draw_vpn_pill(ui: &mut Ui, pal: &CcPal, x: f32, y: f32) {
     ui.fill(x, y, 42.0, 20.0, 6.0, (0x0A, 0x84, 0xFF, 0x33));
     ui.outline(x, y, 42.0, 20.0, 6.0, 0.9, (0x0A, 0x84, 0xFF, 0x88));
     let lw = ui.text_w("VPN", 9.5, 700);
-    ui.text_mid(x + (42.0 - lw) / 2.0, y + 10.0, "VPN", 9.5, 700, (0x93, 0xC5, 0xFD, 0xFF), 0.0);
+    ui.text_mid(x + (42.0 - lw) / 2.0, y + 10.0, "VPN", 9.5, 700, pal.vpn_ink, 0.0);
 }
 
 fn vol_glyph(v: f32) -> char {
@@ -1209,71 +1355,78 @@ fn vol_glyph(v: f32) -> char {
     }
 }
 
-fn header(ui: &mut Ui, title: &str) -> f32 {
+fn header(ui: &mut Ui, pal: &CcPal, title: &str) -> f32 {
     if ui.hit(ID_BACK, 0.0, 0.0, 28.0, 28.0) {
-        ui.circle(14.0, 14.0, 14.0, white(0x1C));
+        ui.circle(14.0, 14.0, 14.0, pal.hover_bg);
     }
-    ui.glyph(14.0, 14.0, '\u{E76B}', 11.0, white(0xF2));
-    ui.text_mid(32.0, 14.0, title, 13.5, 600, white(0xF2), 0.0);
+    ui.glyph(14.0, 14.0, '\u{E76B}', 11.0, pal.ink_pri);
+    ui.text_mid(32.0, 14.0, title, 13.5, 600, pal.ink_pri, 0.0);
     36.0
 }
 
-fn section(ui: &mut Ui, y: f32, label: &str) -> f32 {
-    ui.text(10.0, y, label, 11.5, 600, white(0x80), 0.0);
+fn section(ui: &mut Ui, pal: &CcPal, y: f32, label: &str) -> f32 {
+    ui.text(10.0, y, label, 11.5, 600, pal.ink_muted, 0.0);
     y + ui.line_h(11.5, 600) + 4.0
 }
 
-fn note(ui: &mut Ui, y: f32, w: f32, msg: &str) -> f32 {
-    ui.text_wrap(10.0, y, msg, 11.5, 400, white(0x99), w - 20.0) + 6.0
+fn note(ui: &mut Ui, pal: &CcPal, y: f32, w: f32, msg: &str) -> f32 {
+    ui.text_wrap(10.0, y, msg, 11.5, 400, pal.ink_sec, w - 20.0) + 6.0
 }
 
 #[allow(clippy::too_many_arguments)]
-fn choice_row(ui: &mut Ui, id: u32, y: f32, w: f32, g: char, title: &str, sub: Option<&str>, on: bool) -> f32 {
+fn choice_row(ui: &mut Ui, pal: &CcPal, id: u32, y: f32, w: f32, g: char, title: &str, sub: Option<&str>, on: bool) -> f32 {
     let h = if sub.is_some() { 42.0 } else { 36.0 };
-    ui.row(id, 0.0, y, w, h);
+    if ui.hit(id, 0.0, y, w, h) {
+        ui.fill(0.0, y, w, h, 8.0, pal.hover_bg);
+    }
     let cy = y + h / 2.0;
-    ui.circle(24.0, cy, 13.0, if on { ACCENT4 } else { OFF });
-    ui.glyph(24.0, cy, g, 12.0, white(0xFF));
+    ui.circle(24.0, cy, 13.0, if on { ACCENT4 } else { pal.off_circle });
+    ui.glyph(24.0, cy, g, 12.0, if on { white(0xFF) } else { pal.ink_off_glyph });
     let tx = 46.0;
     let tw = w - tx - 30.0;
     match sub {
         Some(s) => {
             let (h1, h2) = (ui.line_h(12.5, 500), ui.line_h(11.0, 400));
             let ty = cy - (h1 + h2) / 2.0;
-            ui.text(tx, ty, title, 12.5, 500, white(0xF2), tw);
-            ui.text(tx, ty + h1, s, 11.0, 400, white(0x99), tw);
+            ui.text(tx, ty, title, 12.5, 500, pal.ink_pri, tw);
+            ui.text(tx, ty + h1, s, 11.0, 400, pal.ink_sec, tw);
         }
         None => {
-            ui.text_mid(tx, cy, title, 12.5, 500, white(0xF2), tw);
+            ui.text_mid(tx, cy, title, 12.5, 500, pal.ink_pri, tw);
         }
     }
     if on && sub.is_none() {
-        ui.glyph(w - 16.0, cy, '\u{E73E}', 11.0, white(0xF2));
+        ui.glyph(w - 16.0, cy, '\u{E73E}', 11.0, pal.ink_pri);
     }
     h
 }
 
-fn footer(ui: &mut Ui, y: f32, w: f32, label: &str) -> f32 {
-    ui.fill(6.0, y + 5.0, w - 12.0, 1.0, 0.0, white(0x1A));
+fn footer(ui: &mut Ui, pal: &CcPal, y: f32, w: f32, label: &str) -> f32 {
+    ui.fill(6.0, y + 5.0, w - 12.0, 1.0, 0.0, pal.divider);
     let ry = y + 10.0;
-    ui.row(ID_FOOTER, 0.0, ry, w, 28.0);
-    ui.text_mid(10.0, ry + 14.0, label, 12.5, 400, white(0xE6), w - 20.0);
+    if ui.hit(ID_FOOTER, 0.0, ry, w, 28.0) {
+        ui.fill(0.0, ry, w, 28.0, 8.0, pal.hover_bg);
+    }
+    ui.text_mid(10.0, ry + 14.0, label, 12.5, 400, pal.ink_pri, w - 20.0);
     ry + 28.0
 }
 
-fn tile(ui: &mut Ui, x: f32, y: f32, w: f32, h: f32) {
-    ui.fill(x, y, w, h, 12.0, white(0x14));
-    ui.outline(x, y, w, h, 12.0, 1.0, white(0x14));
+fn tile(ui: &mut Ui, pal: &CcPal, x: f32, y: f32, w: f32, h: f32) {
+    ui.fill(x, y, w, h, 12.0, pal.tile_bg);
+    ui.outline(x, y, w, h, 12.0, 1.0, pal.tile_rim);
 }
 
 #[allow(clippy::too_many_arguments)]
-fn toggle(ui: &mut Ui, x: f32, y: f32, w: f32, g: char, title: &str, sub: &str, on: bool, dot_id: u32, text_id: u32) {
-    toggle_styled(ui, x, y, w, g, title, sub, if on { ACCENT4 } else { OFF }, white(0xFF), white(0x99), dot_id, text_id);
+fn toggle(ui: &mut Ui, pal: &CcPal, x: f32, y: f32, w: f32, g: char, title: &str, sub: &str, on: bool, dot_id: u32, text_id: u32) {
+    let circle_c = if on { ACCENT4 } else { pal.off_circle };
+    let glyph_c = if on { white(0xFF) } else { pal.ink_off_glyph };
+    toggle_styled(ui, pal, x, y, w, g, title, sub, circle_c, glyph_c, pal.ink_sec, dot_id, text_id);
 }
 
 #[allow(clippy::too_many_arguments)]
 fn toggle_styled(
     ui: &mut Ui,
+    pal: &CcPal,
     x: f32,
     y: f32,
     w: f32,
@@ -1295,17 +1448,20 @@ fn toggle_styled(
     let tx = x + 28.0 + 9.0;
     let (h1, h2) = (ui.line_h(12.5, 600), ui.line_h(11.0, 400));
     let ty = cy - (h1 + h2) / 2.0;
-    ui.text(tx, ty, title, 12.5, 600, white(0xF2), w - (tx - x));
+    ui.text(tx, ty, title, 12.5, 600, pal.ink_pri, w - (tx - x));
     ui.text(tx, ty + h1, sub, 11.0, 400, sub_c, w - (tx - x));
 }
 
-fn slider(ui: &mut Ui, id: u32, x: f32, y: f32, w: f32, v: f32, g: char) {
+fn slider(ui: &mut Ui, pal: &CcPal, id: u32, x: f32, y: f32, w: f32, v: f32, g: char) {
     let h = 26.0;
     ui.hit(id, x, y, w, h);
-    ui.fill(x, y, w, h, 13.0, OFF);
+    ui.fill(x, y, w, h, 13.0, pal.slider_track);
     let fw = h + (w - h) * v.clamp(0.0, 1.0);
-    ui.fill(x, y, fw, h, 13.0, white(0xFF));
-    ui.glyph(x + 8.0 + 6.0, y + h / 2.0, g, 12.0, (0x55, 0x55, 0x5A, 0xFF));
+    ui.fill(x, y, fw, h, 13.0, pal.slider_fill);
+    if let Some(rim) = pal.slider_rim {
+        ui.outline(x, y, fw, h, 13.0, 0.9, rim);
+    }
+    ui.glyph(x + 8.0 + 6.0, y + h / 2.0, g, 12.0, pal.slider_glyph);
 }
 
 #[cfg(test)]

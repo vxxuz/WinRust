@@ -969,6 +969,10 @@ fn work_height_dip(origin_top_px: i32, screen_h_dip: f32, dpi: f32) -> f32 {
 }
 
 unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == winrust_common::fg::WM_FORCE {
+        winrust_common::fg::take_foreground(h.0);
+        return LRESULT(0);
+    }
     let (x, y) = (
         (lp.0 & 0xFFFF) as i16 as i32,
         ((lp.0 >> 16) & 0xFFFF) as i16 as i32,
@@ -1683,17 +1687,27 @@ impl IslandOverlay {
     }
 
     fn run_effects(&mut self, effects: Vec<IslandEffect>, mut bar: Option<&mut MenuBar>) {
-        for fx in effects {
+        let mut bar_just_rendered = false;
+        let mut skip_next_overlay_active_true = false;
+        for (idx, fx) in effects.iter().copied().enumerate() {
             match fx {
                 IslandEffect::CloseOtherFlyouts => {}
                 IslandEffect::RedrawMenuBar => {
-                    if let Some(b) = bar.as_deref_mut() {
-                        b.render();
+                    if !bar_just_rendered {
+                        if let Some(b) = bar.as_deref_mut() {
+                            b.render();
+                        }
                     }
+                    bar_just_rendered = false;
                 }
                 IslandEffect::SetMenuBarOverlayActive(active) => {
+                    if active && skip_next_overlay_active_true {
+                        skip_next_overlay_active_true = false;
+                        continue;
+                    }
                     if let Some(b) = bar.as_deref_mut() {
                         b.set_island_overlay_active(active);
+                        bar_just_rendered = true;
                     }
                 }
                 IslandEffect::NotifyOnOpen(tab) => {
@@ -1742,9 +1756,25 @@ impl IslandOverlay {
                         });
                         continue;
                     }
+                    // Pre-render Frame 0 into the layered surface before swapping visibility with MenuBar
+                    // so two translucent black notches never stack for a DWM vblank.
                     self.render_frame(0.0);
+                    if matches!(effects.get(idx + 1), Some(IslandEffect::SetMenuBarOverlayActive(true))) {
+                        if let Some(b) = bar.as_deref_mut() {
+                            b.set_island_overlay_active(true);
+                        }
+                        skip_next_overlay_active_true = true;
+                    }
                     unsafe {
-                        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                        let _ = SetWindowPos(
+                            hwnd,
+                            HWND_TOPMOST,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        );
                     }
                     HIT_STATE.with(|c| {
                         let mut hs = c.get();
@@ -1768,7 +1798,16 @@ impl IslandOverlay {
                 IslandEffect::FocusOverlay => {
                     if !self.hwnd.0.is_null() {
                         unsafe {
-                            let _ = SetForegroundWindow(self.hwnd);
+                            winrust_common::fg::force(self.hwnd.0);
+                            let _ = SetWindowPos(
+                                self.hwnd,
+                                HWND_TOPMOST,
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                            );
                             let _ = SetFocus(self.hwnd);
                         }
                     }
@@ -2392,6 +2431,8 @@ impl IslandOverlay {
                 );
             }
         } else {
+            // Keep expanded Dynamic Island body & rim opacity rock-solid steady
+            // (do not flash the entire panel when crossing gaps between header buttons).
             paint_glossy_doff_fill(
                 &mut pm,
                 &path,
@@ -2399,7 +2440,7 @@ impl IslandOverlay {
                 frame.outer_w * s,
                 frame.h * s,
                 s,
-                self.hover_header,
+                false,
                 0.0,
                 false,
             );
@@ -2440,7 +2481,7 @@ impl IslandOverlay {
                 }
             }
 
-            // 4. Glossy Doff dual-tone glass rim (inner dark bevel + outer specular gradient).
+            // 4. Subtle uniform glass rim (steady opacity, no full-panel hover flash).
             paint_glossy_doff_rim(
                 &mut pm,
                 x0_local * s,
@@ -2449,7 +2490,7 @@ impl IslandOverlay {
                 frame.r * s,
                 frame.s * s,
                 vt::hairline_px(s),
-                self.hover_header,
+                false,
             );
         }
 

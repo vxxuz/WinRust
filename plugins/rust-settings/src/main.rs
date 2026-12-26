@@ -94,6 +94,7 @@ enum Op {
     Nop, // a live value that does nothing when clicked
     OutDev, // playback device
     InDev,  // recording device
+    DarkMode, // system & app dark mode (synced with Control Center)
     Night,  // night-light strength
     Proxy,  // asks for the proxy address
     Pac,    // asks for the proxy script address
@@ -333,6 +334,24 @@ fn scale_text() -> String {
 /// The HDR switch: None (drawn disabled) when the display cannot do HDR.
 fn hdr_on() -> Option<bool> {
     display::hdr()
+}
+
+/// System/app dark mode (`HKCU\...\Themes\Personalize\AppsUseLightTheme == 0`, default light = 1).
+fn dark_mode_active() -> bool {
+    is_on(sys::dword(HKEY_CURRENT_USER, PERSONALIZE, "AppsUseLightTheme"), 0, 1)
+}
+
+fn dark_mode_on() -> Option<bool> {
+    Some(dark_mode_active())
+}
+
+/// Toggles both `AppsUseLightTheme` and `SystemUsesLightTheme` and broadcasts `ImmersiveColorSet`,
+/// matching MacDock Control Center's Dark Mode tile so both stay 2-way linked.
+fn set_dark_mode(dark: bool) {
+    let v = if dark { 0 } else { 1 };
+    sys::set_hkcu_dword(PERSONALIZE, "AppsUseLightTheme", v);
+    sys::set_hkcu_dword(PERSONALIZE, "SystemUsesLightTheme", v);
+    sys::announce_theme();
 }
 
 fn orient_text() -> String {
@@ -822,6 +841,7 @@ fn display_rows() -> Vec<Row> {
         Row::Cycle(t!("Ориентация", "Orientation", ja: "向き", pt: "Orientação", zh: "方向", es: "Orientación", de: "Ausrichtung", tr: "Yön", tw: "顯示方向", ko: "화면 방향").into(), orient_text, Op::Orient),
         Row::Switch(t!("HDR", "HDR", ja: "HDR", pt: "HDR", zh: "HDR").into(), hdr_on, Op::Hdr),
         head(t!("Цвет", "Colour", ja: "色", pt: "Cor", zh: "颜色", es: "Color", de: "Farbe", fr: "Couleur", tr: "Renk", tw: "色彩", ko: "색상")),
+        Row::Switch(t!("Тёмный режим", "Dark mode", ja: "ダークモード", pt: "Modo escuro", zh: "深色模式", es: "Modo oscuro", de: "Dunkelmodus", fr: "Mode sombre", tr: "Koyu mod", tw: "深色模式", ko: "다크 모드").into(), dark_mode_on, Op::DarkMode),
         Row::Cycle(t!("Ночной свет", "Night light", ja: "夜間モード", pt: "Luz noturna", zh: "夜间模式", es: "Luz nocturna", de: "Nachtlicht", fr: "Éclairage nocturne", tr: "Gece ışığı", tw: "夜間光線", ko: "야간 모드").into(), ext::night_text, Op::Night),
     ]);
     rows
@@ -1369,12 +1389,20 @@ struct Theme {
 }
 
 fn effective_light() -> bool {
-    winrust_common::style::style().light() || dock::light_mode()
+    use winrust_common::style::Style;
+    let s = winrust_common::style::style();
+    match s {
+        // White (light) by default when Dark Mode is off; switches live with Display / Control Center Dark Mode.
+        Style::Normal | Style::Win11Light | Style::Win11Dark => !dark_mode_active(),
+        _ => s.light(),
+    }
 }
 
 fn theme() -> Theme {
+    let s = winrust_common::style::style();
     let p = winrust_common::style::pal();
-    if dock::light_mode() && !winrust_common::style::style().light() {
+    let light = effective_light();
+    if light && matches!(s, winrust_common::style::Style::Normal | winrust_common::style::Style::Win11Light | winrust_common::style::Style::Win11Dark) {
         return Theme {
             bg: rgb(243, 244, 247),
             side: rgb(235, 236, 241),
@@ -1389,9 +1417,15 @@ fn theme() -> Theme {
             square: false,
         };
     }
+    if !light && s.light() {
+        let dp = &winrust_common::style::PALS[9]; // Win11Dark
+        let up = |t: f32| mix(dp.bg, dp.text, t);
+        let card = mix(dp.bg, dp.text, 0.06);
+        return Theme { bg: dp.bg, side: up(0.03), card, sep: up(0.1), hover: mix(card, dp.text, 0.045), sel: up(0.1), accent: dp.accent, fg: dp.text, dim: dp.dim, off: up(0.2), square: false };
+    }
     let up = |t: f32| mix(p.bg, p.text, t);
     let card = winrust_common::style::card();
-    Theme { bg: p.bg, side: up(0.03), card, sep: up(0.1), hover: mix(card, p.text, 0.045), sel: up(0.1), accent: p.accent, fg: p.text, dim: p.dim, off: up(0.2), square: winrust_common::style::style().square() }
+    Theme { bg: p.bg, side: up(0.03), card, sep: up(0.1), hover: mix(card, p.text, 0.045), sel: up(0.1), accent: p.accent, fg: p.text, dim: p.dim, off: up(0.2), square: s.square() }
 }
 
 use winrust_common::style::rgb;
@@ -1943,6 +1977,10 @@ unsafe fn display_or_mute(_hwnd: HWND, op: Op) {
                 display::set_hdr(!on);
             }
         }
+        Op::DarkMode => {
+            set_dark_mode(!dark_mode_active());
+            unsafe { frame(_hwnd) };
+        }
         Op::Bt => {
             if let Some(on) = bt::state().bt {
                 bt::set_bluetooth(!on, ping);
@@ -2452,6 +2490,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             WM_ERASEBKGND => 1,
             WM_SIZE | WM_SETTINGCHANGE => {
+                if msg == WM_SETTINGCHANGE {
+                    frame(hwnd);
+                }
                 clamp_scroll(hwnd, 0);
                 let (ed, dpi) = APP.with_borrow(|a| (a.edit, a.dpi));
                 if ed != 0 {
@@ -2714,6 +2755,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         if sys::set_hkcu_dword(k, n, v) {
                             if k == PERSONALIZE {
                                 sys::announce_theme();
+                                frame(hwnd);
                             } else if k == ext::INET {
                                 ext::proxy_changed();
                             }

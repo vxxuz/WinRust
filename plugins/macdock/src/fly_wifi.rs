@@ -664,24 +664,39 @@ impl WifiPane {
     }
 
     /// Draws the embedded Wi-Fi section inside `ControlCenter`'s `Page::Network` (`DSG4-M06`).
-    pub(crate) fn draw_embedded(&mut self, ui: &mut Ui, mut y: f32, external_busy: bool) -> f32 {
+    pub(crate) fn draw_embedded(&mut self, ui: &mut Ui, mut y: f32, external_busy: bool, dark: bool) -> f32 {
         let w = ui.w;
         let st = lock_unpoisoned(&self.st);
         let disabled = external_busy || st.busy;
+        let ink_pri = if dark { white(0xF2) } else { (0x14, 0x14, 0x18, 0xF2) };
+        let ink_muted = if dark { white(0x80) } else { (0x52, 0x52, 0x5C, 0xC4) };
+        let ink_hint = if dark { white(0x60) } else { (0x58, 0x58, 0x64, 0xB8) };
+        let ink_link = if dark { (0x8A, 0xC4, 0xFF, 0xFF) } else { (0x00, 0x5A, 0xB5, 0xFF) };
+        let hover_bg = if dark { white(0x1C) } else { (0, 0, 0, 0x12) };
+        let btn_bg = if dark { white(0x14) } else { (0, 0, 0, 0x0E) };
+        let btn_hov = if dark { white(0x1F) } else { (0, 0, 0, 0x18) };
+        let field_bg = if dark { white(0x1A) } else { (255, 255, 255, 0xDC) };
+        let track_off = if dark { white(0x40) } else { (0, 0, 0, 0x26) };
+        let scroll_thumb = if dark { white(0x40) } else { (0, 0, 0, 0x30) };
 
         // Section header: label "Wi-Fi", refresh/spinner at cx = w - 59, switch at x = w - 40
         let header_cy = y + 11.0;
-        ui.text_mid(10.0, header_cy, "Wi-Fi", 12.5, 600, white(0xF2), 0.0);
+        ui.text_mid(10.0, header_cy, "Wi-Fi", 12.5, 600, ink_pri, 0.0);
         if let Some(on) = st.on {
             let sx = w - 40.0;
             let sy = header_cy - 10.0;
             if disabled {
-                let track = if on { (0x0A, 0x84, 0xFF, 0x70) } else { white(0x20) };
+                let track = if on { (0x0A, 0x84, 0xFF, 0x70) } else { track_off };
                 ui.fill(sx, sy, 36.0, 20.0, 10.0, track);
                 let kx = if on { sx + 18.0 } else { sx + 2.0 };
                 ui.circle(kx + 8.0, sy + 10.0, 8.0, white(0xB0));
             } else {
-                ui.switch(ID_WIFI_SWITCH, sx, sy, on);
+                ui.hit(ID_WIFI_SWITCH, sx, sy, 36.0, 20.0);
+                let track = if on { ACCENT4 } else { track_off };
+                ui.fill(sx, sy, 36.0, 20.0, 10.0, track);
+                let kx = if on { sx + 36.0 - 18.0 } else { sx + 2.0 };
+                ui.circle(kx + 8.0, sy + 11.0, 8.0, (0, 0, 0, 0x30));
+                ui.circle(kx + 8.0, sy + 10.0, 8.0, white(255));
             }
         }
         if st.on == Some(true) {
@@ -690,32 +705,34 @@ impl WifiPane {
                 spinner(ui, cx, cy, self.born.elapsed().as_secs_f32());
             } else {
                 if ui.hit(ID_WIFI_REFRESH, cx - r, cy - r, 2.0 * r, 2.0 * r) {
-                    ui.circle(cx, cy, r, white(0x1F));
+                    ui.circle(cx, cy, r, btn_hov);
                 } else {
-                    ui.circle(cx, cy, r, white(0x14));
+                    ui.circle(cx, cy, r, btn_bg);
                 }
-                ui.glyph(cx, cy, '\u{E72C}', 12.0, white(0xA0));
+                ui.glyph(cx, cy, '\u{E72C}', 12.0, ink_muted);
             }
         }
         y += 28.0;
 
         if !st.loaded {
-            y += ui.text_wrap(10.0, y, t("Checking Wi-Fi…"), 11.5, 400, white(0x80), w - 20.0) + 4.0;
+            y += ui.text_wrap(10.0, y, t("Checking Wi-Fi…"), 11.5, 400, ink_muted, w - 20.0) + 4.0;
         } else if !st.status.is_empty() {
             if st.radio_denied {
-                let lh = ui.text_wrap(10.0, y, t(&st.status), 11.5, 400, (0x8A, 0xC4, 0xFF, 0xFF), w - 20.0);
+                let lh = ui.text_wrap(10.0, y, t(&st.status), 11.5, 400, ink_link, w - 20.0);
                 ui.hit(ID_WIFI_PRIVACY, 6.0, y, w - 12.0, lh);
                 y += lh + 4.0;
             } else {
-                y += ui.text_wrap(10.0, y, t(&st.status), 11.5, 400, white(0x80), w - 20.0) + 4.0;
+                y += ui.text_wrap(10.0, y, t(&st.status), 11.5, 400, ink_muted, w - 20.0) + 4.0;
             }
         }
 
         // Joined network row (40 DIP)
         if st.on == Some(true) {
             if let Some((ssid, bars)) = &st.current {
-                ui.row(ID_WIFI_CURRENT, 0.0, y, w, ROW_H + 4.0);
-                net_row(ui, y + 2.0, w, ssid, *bars, true, true);
+                if ui.hit(ID_WIFI_CURRENT, 0.0, y, w, ROW_H + 4.0) {
+                    ui.fill(0.0, y, w, ROW_H + 4.0, 8.0, hover_bg);
+                }
+                net_row(ui, y + 2.0, w, ssid, *bars, true, true, dark);
                 y += ROW_H + 4.0;
             }
         }
@@ -723,28 +740,30 @@ impl WifiPane {
         // Other Networks list
         if st.on == Some(true) && !st.nets.is_empty() {
             y += 6.0;
-            ui.text(10.0, y, t("Other Networks"), 11.5, 600, white(0x80), 0.0);
+            ui.text(10.0, y, t("Other Networks"), 11.5, 600, ink_muted, 0.0);
             y += ui.line_h(11.5, 600) + 4.0;
             let visible = (LIST_MAX / ROW_H) as usize;
             let list_top = y;
             for (i, n) in st.nets.iter().enumerate().skip(self.scroll).take(visible) {
-                ui.row(ID_WIFI_NET + i as u32, 0.0, y, w, ROW_H);
-                net_row(ui, y, w, &n.ssid, n.bars, n.secured, false);
+                if ui.hit(ID_WIFI_NET + i as u32, 0.0, y, w, ROW_H) {
+                    ui.fill(0.0, y, w, ROW_H, 8.0, hover_bg);
+                }
+                net_row(ui, y, w, &n.ssid, n.bars, n.secured, false, dark);
                 y += ROW_H;
                 if st.expanded.as_deref() == Some(&n.ssid) {
                     let (fx, fw) = (44.0, (w - 44.0 - 8.0 - 56.0 - 6.0).max(80.0));
                     let fy = y + 2.0;
                     ui.hit(ID_WIFI_FIELD, fx, fy, fw, 28.0);
-                    ui.fill(fx, fy, fw, 28.0, 6.0, white(0x1A));
+                    ui.fill(fx, fy, fw, 28.0, 6.0, field_bg);
                     ui.outline(fx, fy, fw, 28.0, 6.0, 1.0, ACCENT4);
                     let dots: String = "•".repeat(self.password.chars().count());
                     let tw = if dots.is_empty() {
-                        ui.text_mid(fx + 8.0, fy + 14.0, t("Password"), 13.0, 400, white(0x60), fw - 16.0);
+                        ui.text_mid(fx + 8.0, fy + 14.0, t("Password"), 13.0, 400, ink_hint, fw - 16.0);
                         0.0
                     } else {
-                        ui.text_mid(fx + 8.0, fy + 14.0, &dots, 13.0, 400, white(0xF2), fw - 16.0)
+                        ui.text_mid(fx + 8.0, fy + 14.0, &dots, 13.0, 400, ink_pri, fw - 16.0)
                     };
-                    ui.fill(fx + 8.0 + tw + 1.0, fy + 7.0, 1.0, 14.0, 0.0, white(0xE0));
+                    ui.fill(fx + 8.0 + tw + 1.0, fy + 7.0, 1.0, 14.0, 0.0, ink_pri);
                     let jx = w - 8.0 - 56.0;
                     let hov = ui.hit(ID_WIFI_JOIN, jx, fy, 56.0, 28.0);
                     let join_bg = if hov { rgba4(COLOR_ACCENT_BLUE_HOVER_HC) } else { ACCENT4 };
@@ -759,7 +778,7 @@ impl WifiPane {
                 let list_h = (y - list_top).max(visible as f32 * ROW_H);
                 let th = (list_h * visible as f32 / total).max(20.0);
                 let ty = list_top + (list_h - th) * self.scroll as f32 / (total - visible as f32);
-                ui.fill(w - 3.0, ty, 2.0, th, 1.0, white(0x40));
+                ui.fill(w - 3.0, ty, 2.0, th, 1.0, scroll_thumb);
             }
         }
         y
@@ -780,22 +799,26 @@ pub(crate) fn spinner(ui: &mut Ui, cx: f32, cy: f32, secs: f32) {
 }
 
 /// Bubble with bars, name (and "Connected"), lock on the right (aligned to `DSG4-M06`: `cx = 24, tx = 46`).
-fn net_row(ui: &mut Ui, y: f32, w: f32, ssid: &str, bars: u8, secured: bool, connected: bool) {
+fn net_row(ui: &mut Ui, y: f32, w: f32, ssid: &str, bars: u8, secured: bool, connected: bool, dark: bool) {
     let cy = y + ROW_H / 2.0;
-    ui.circle(24.0, cy, 13.0, if connected { ACCENT4 } else { white(0x26) });
-    ui.wifi(24.0 - 7.5, cy - 6.0, 15.0, 11.0, bars, false);
+    let off_circle = if dark { white(0x26) } else { (0, 0, 0, 0x18) };
+    let ink_pri = if dark { white(0xF2) } else { (0x14, 0x14, 0x18, 0xF2) };
+    let ink_muted = if dark { white(0x80) } else { (0x52, 0x52, 0x5C, 0xC4) };
+    let glyph_c = if connected || dark { white(0xFF) } else { (0x1E, 0x1E, 0x24, 0xE6) };
+    ui.circle(24.0, cy, 13.0, if connected { ACCENT4 } else { off_circle });
+    ui.wifi_colored(24.0 - 7.5, cy - 6.0, 15.0, 11.0, bars, false, glyph_c);
     let tx = 46.0;
     let right = if secured { 24.0 } else { 8.0 };
     if connected {
         let (h1, h2) = (ui.line_h(13.0, 600), ui.line_h(11.0, 400));
         let top = cy - (h1 + h2) / 2.0;
-        ui.text(tx, top, ssid, 13.0, 600, white(0xF2), w - tx - right);
-        ui.text(tx, top + h1, t("Connected"), 11.0, 400, white(0x80), 0.0);
+        ui.text(tx, top, ssid, 13.0, 600, ink_pri, w - tx - right);
+        ui.text(tx, top + h1, t("Connected"), 11.0, 400, ink_muted, 0.0);
     } else {
-        ui.text_mid(tx, cy, ssid, 13.0, 400, white(0xF2), w - tx - right);
+        ui.text_mid(tx, cy, ssid, 13.0, 400, ink_pri, w - tx - right);
     }
     if secured {
-        ui.glyph(w - 14.0, cy, '\u{E72E}', 11.0, white(0x80));
+        ui.glyph(w - 14.0, cy, '\u{E72E}', 11.0, ink_muted);
     }
 }
 
@@ -814,7 +837,7 @@ mod tests {
             (10.0, 10.0)
         }
         fn draw(&mut self, ui: &mut Ui) -> f32 {
-            self.0.draw_embedded(ui, 0.0, false)
+            self.0.draw_embedded(ui, 0.0, false, true)
         }
     }
 
