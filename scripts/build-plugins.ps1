@@ -49,4 +49,20 @@ foreach ($c in $companions) {
         }
     }
 }
+
+# Build tiny headless .NET 4.x CPU temperature sensor daemon referencing LibreHardwareMonitorLib.dll
+$csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+if (-not (Test-Path $csc)) { throw "csc.exe not found at $csc" }
+$lhmStage = Join-Path $env:TEMP "winrust-lhm-build-$PID"
+if (Test-Path $lhmStage) { Remove-Item $lhmStage -Recurse -Force }
+Expand-Archive -LiteralPath (Join-Path "$root\payload" 'LibreHardwareMonitor.zip') -DestinationPath $lhmStage -Force
+try {
+    $lhmDll = Join-Path $lhmStage 'LibreHardwareMonitorLib.dll'
+    $sensorOut = Join-Path "$root\payload" 'WinRustLhmSensor.exe'
+    $sensorSrc = Join-Path $root 'tools\lhm-sensor\WinRustLhmSensor.cs'
+    & $csc /nologo /target:winexe /platform:x64 /optimize+ "/out:$sensorOut" "/r:$lhmDll" /r:System.dll /r:System.Core.dll $sensorSrc
+    if ($LASTEXITCODE) { throw 'WinRustLhmSensor.exe build failed' }
+} finally {
+    Remove-Item $lhmStage -Recurse -Force -ErrorAction SilentlyContinue
+}
 Write-Host "payload\ refreshed"

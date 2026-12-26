@@ -20,10 +20,11 @@ fn main() {
     }
     code += "];\n";
 
-    // Companion hardware telemetry provider (LibreHardwareMonitor v0.9.6 + PawnIO 2.2.0)
+    // Companion hardware telemetry provider (LibreHardwareMonitor v0.9.6 + PawnIO 2.2.0 + headless sensor daemon)
     for (const_name, file_name) in [
         ("LHM_ZIP", "LibreHardwareMonitor.zip"),
         ("PAWNIO_SETUP", "PawnIO_setup.exe"),
+        ("LHM_SENSOR_EXE", "WinRustLhmSensor.exe"),
     ] {
         let p = Path::new(&root).join("payload").join(file_name);
         assert!(p.is_file(), r"payload\{file_name} is missing: run scripts\build-plugins.ps1 first");

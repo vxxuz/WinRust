@@ -34,7 +34,9 @@ use windows::Win32::System::Performance::{
     PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
     PdhOpenQueryW, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_MORE_DATA,
 };
-use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows::Win32::System::SystemInformation::{
+    GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX,
+};
 use windows::Win32::System::Threading::GetSystemTimes;
 use windows::Win32::System::Wmi::{
     IWbemLocator, IWbemServices, WbemLocator, WBEM_FLAG_FORWARD_ONLY,
@@ -67,6 +69,8 @@ const NVML_TEMPERATURE_GPU: u32 = 0;
 const KMTQAITYPE_ADAPTERPERFDATA: u32 = 62;
 const HWINFO_SM2_SIGNATURE: u32 = 0x5369_5748; // "HWiS"
 const HWINFO_SENSOR_TYPE_TEMP: u32 = 1;
+const WINRUST_LHM_MAGIC: u32 = 0x574C_484D; // "WLHM"
+const WINRUST_LHM_STALE_MS: u64 = 15_000;
 
 #[link(name = "gdi32")]
 extern "system" {
@@ -364,6 +368,11 @@ impl Sampler {
     }
 
     fn read_ext_monitor_temps(&mut self) -> (Option<f32>, Option<f32>) {
+        // 0. Bundled headless WinRustLhmSensor shared memory (< 0.01 ms, zero WMI overhead).
+        let (wlhm_cpu, wlhm_gpu) = read_winrust_lhm_shm();
+        if wlhm_cpu.is_some() || wlhm_gpu.is_some() {
+            return (wlhm_cpu, wlhm_gpu);
+        }
         // 1. HWiNFO64 shared memory (read-only user-mode memory map, < 0.1 ms).
         let (hw_cpu, hw_gpu) = read_hwinfo_temps();
         if hw_cpu.is_some() || hw_gpu.is_some() {
@@ -752,6 +761,56 @@ fn cpu_temp_priority(name_lower: &str) -> u8 {
         1
     } else {
         0
+    }
+}
+
+/// Reads live CPU/GPU temperature from the bundled headless `WinRustLhmSensor.exe`
+/// shared memory (`Global\WinRust_LHM_Temp`).
+fn read_winrust_lhm_shm() -> (Option<f32>, Option<f32>) {
+    // SAFETY: Read-only 32-byte shared memory map checked via `VirtualQuery` before reading.
+    unsafe {
+        let Ok(handle) = OpenFileMappingW(FILE_MAP_READ.0, false, w!("Global\\WinRust_LHM_Temp"))
+        else {
+            return (None, None);
+        };
+        let view = MapViewOfFile(handle, FILE_MAP_READ, 0, 0, 32);
+        if view.Value.is_null() {
+            let _ = CloseHandle(handle);
+            return (None, None);
+        }
+        let mut mbi = MEMORY_BASIC_INFORMATION::default();
+        let region_size = if VirtualQuery(
+            Some(view.Value),
+            &mut mbi,
+            std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+        ) != 0
+        {
+            mbi.RegionSize
+        } else {
+            0
+        };
+        let mut out = (None, None);
+        if region_size >= 24 {
+            let mut buf = [0u8; 24];
+            std::ptr::copy_nonoverlapping(view.Value as *const u8, buf.as_mut_ptr(), 24);
+            let magic = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
+            let version = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
+            let tick_ms = u64::from_le_bytes([
+                buf[8], buf[9], buf[10], buf[11], buf[12], buf[13], buf[14], buf[15],
+            ]);
+            let now = GetTickCount64();
+            if magic == WINRUST_LHM_MAGIC
+                && version == 1
+                && now.saturating_sub(tick_ms) <= WINRUST_LHM_STALE_MS
+            {
+                let cpu = f32::from_le_bytes([buf[16], buf[17], buf[18], buf[19]]);
+                let gpu = f32::from_le_bytes([buf[20], buf[21], buf[22], buf[23]]);
+                out = (sanitize_temp_c(cpu), sanitize_temp_c(gpu));
+            }
+        }
+        let _ = UnmapViewOfFile(view);
+        let _ = CloseHandle(handle);
+        out
     }
 }
 
