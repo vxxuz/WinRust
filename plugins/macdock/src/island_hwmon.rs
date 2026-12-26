@@ -369,11 +369,11 @@ impl Sampler {
         if hw_cpu.is_some() || hw_gpu.is_some() {
             return (hw_cpu, hw_gpu);
         }
-        // 2. LibreHardwareMonitor / OpenHardwareMonitor WMI (re-probe every 15 s if absent).
+        // 2. LibreHardwareMonitor / OpenHardwareMonitor WMI (re-probe every 5 s if absent).
         if self.ext_wmi.is_none() {
             let now = Instant::now();
             if self.ext_wmi_next_try.is_none_or(|t| now >= t) {
-                self.ext_wmi_next_try = Some(now + Duration::from_secs(15));
+                self.ext_wmi_next_try = Some(now + Duration::from_secs(5));
                 self.ext_wmi = connect_wmi_namespace("root\\LibreHardwareMonitor")
                     .or_else(|| connect_wmi_namespace("root\\OpenHardwareMonitor"));
             }
@@ -894,7 +894,12 @@ fn read_lhm_wmi_temps(svc: &IWbemServices) -> (Option<f32>, Option<f32>, bool) {
                 String::new()
             };
             if ident.contains("cpu") {
-                let p = cpu_temp_priority(&name).max(1);
+                let p = cpu_temp_priority(&name).max(1) + 2;
+                if cpu_best.is_none_or(|(bp, bt)| p > bp || (p == bp && temp_c > bt)) {
+                    cpu_best = Some((p, temp_c));
+                }
+            } else if ident.contains("lpc") && name.contains("cpu") {
+                let p = 1u8;
                 if cpu_best.is_none_or(|(bp, bt)| p > bp || (p == bp && temp_c > bt)) {
                     cpu_best = Some((p, temp_c));
                 }

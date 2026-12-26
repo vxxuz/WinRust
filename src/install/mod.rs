@@ -4,13 +4,14 @@ use crate::*;
 mod arke;
 mod explorer;
 mod journal;
+mod lhm;
 mod search;
 mod session;
 mod taskmgr;
 mod tools;
 mod topbar;
 mod trial;
-pub(crate) use {arke::*, explorer::*, journal::*, search::*, session::*, taskmgr::*, tools::*, topbar::*, trial::*};
+pub(crate) use {arke::*, explorer::*, journal::*, lhm::*, search::*, session::*, taskmgr::*, tools::*, topbar::*, trial::*};
 
 pub(crate) fn out(prog: &str, args: &[&str]) -> Result<String, String> {
     // reg.exe: HKCU means the signed-in user's, not the elevated account's (see session.rs)
