@@ -552,7 +552,7 @@ impl IslandTabs {
 
     fn draw_music(&mut self, ui: &mut IslandUi<'_>, pal: &Palette, reduce_motion: bool) {
         if let Some(snap) = self.media.clone() {
-            self.draw_music_ready(ui, pal, &snap);
+            self.draw_music_ready(ui, pal, &snap, reduce_motion);
             return;
         }
         let st = media_service::status();
@@ -608,7 +608,13 @@ impl IslandTabs {
         Self::draw_retry_cta(ui, ID_MUSIC_RETRY, Rect::new(bx, by, bw, bh), i18n::t("Retry"), pal);
     }
 
-    fn draw_music_ready(&mut self, ui: &mut IslandUi<'_>, pal: &Palette, snap: &MediaSnapshot) {
+    fn draw_music_ready(
+        &mut self,
+        ui: &mut IslandUi<'_>,
+        pal: &Palette,
+        snap: &MediaSnapshot,
+        reduce_motion: bool,
+    ) {
 
         // Cover art 72×72 at (8, 18), r = 10
         let (ax, ay, asz) = (8.0, 18.0, 72.0);
@@ -636,8 +642,8 @@ impl IslandTabs {
         };
         ui.outline(ax, ay, asz, asz, 10.0, pal.border_w, art_border);
 
-        // Title / Artist / Album (`x = 94, max_w = 258`)
-        ui.text_mid(94.0, 34.0, &snap.title, 14.0, 600, pal.text_primary, 258.0);
+        // Title / Artist / Album (`x = 94, max_w = 224` leaving room for top-right mini wave)
+        ui.text_mid(94.0, 34.0, &snap.title, 14.0, 600, pal.text_primary, 224.0);
         ui.text_mid(94.0, 54.0, &snap.artist, 12.0, 400, pal.text_secondary, 258.0);
         if !snap.album.is_empty() {
             ui.text_mid(94.0, 72.0, &snap.album, 11.0, 400, pal.text_muted_bare, 258.0);
@@ -646,24 +652,81 @@ impl IslandTabs {
         // Timeline estimate + anti-jitter
         // SAFETY: `GetTickCount64` returns monotonic uptime milliseconds with no preconditions.
         let now = unsafe { GetTickCount64() };
+        let animate_wave = snap.playing && !reduce_motion;
+        let phase = if animate_wave {
+            (now as f32) * 0.0048
+        } else {
+            0.0
+        };
+
+        // Compact 5-bar animated soundwave indicator at top-right (`x = 326..352, cy = 34`)
+        for i in 0..5usize {
+            let bx = 328.0 + i as f32 * 5.0;
+            let h = if animate_wave {
+                let s1 = (phase * 1.45 + i as f32 * 1.15).sin();
+                let s2 = (phase * 0.85 + i as f32 * 2.1).cos();
+                (9.5 + (s1 * 0.65 + s2 * 0.35) * 6.0).clamp(4.0, 16.0)
+            } else {
+                [5.0, 9.0, 12.0, 8.0, 5.0][i]
+            };
+            let bar_col = if snap.playing {
+                pal.music_bar_fill
+            } else {
+                pal.text_muted_bare
+            };
+            ui.fill(bx, 34.0 - h * 0.5, 2.6, h, 1.3, bar_col);
+        }
+
         let est = estimate_position(&snap.meta(), now);
         let shown_ms = steady_position(self.last_shown_media_ms, est, snap.playing);
         self.last_shown_media_ms = Some(shown_ms);
         let frac = timeline_progress(shown_ms, snap.duration_ms);
 
-        // Seek bar hit zone 344×24 (`SC 2.5.7` direct click-to-seek)
+        // Wavy seek bar hit zone 344×24 (`SC 2.5.7` direct click-to-seek)
         let seek_hov = ui.hit(ID_MUSIC_SEEK, SEEK_X, SEEK_Y, SEEK_W, SEEK_H);
-        let (tx, ty, tw, th) = (SEEK_X, 118.0, SEEK_W, 4.0);
-        ui.fill(tx, ty, tw, th, 2.0, pal.bar_track);
-        ui.outline(tx, ty, tw, th, 2.0, 1.0, pal.bar_track_border);
-        let fw = (tw * frac).clamp(0.0, tw);
-        if fw > 0.0 {
-            ui.fill(tx, ty, fw, th, 2.0, pal.music_bar_fill);
+        let (tx, cy, tw) = (SEEK_X, 120.0, SEEK_W);
+        let wl = 20.0;
+        let amp = if animate_wave { 3.8 } else { 2.4 };
+        let indeterminate = snap.duration_ms == 0;
+        let fw = if indeterminate { tw } else { (tw * frac).clamp(0.0, tw) };
+
+        // Unplayed remaining track (clean rounded track after the playhead thumb)
+        if !indeterminate {
+            let rem_start = if fw > 0.0 { (tx + fw + 4.5).min(tx + tw) } else { tx };
+            let rem_w = (tx + tw - rem_start).max(0.0);
+            if rem_w > 1.0 {
+                ui.fill(rem_start, cy - 1.5, rem_w, 3.0, 1.5, pal.bar_track);
+                if pal.is_hc {
+                    ui.outline(rem_start, cy - 1.5, rem_w, 3.0, 1.5, 1.0, pal.bar_track_border);
+                }
+            }
         }
-        if seek_hov && snap.can_seek {
-            let kx = tx + fw;
-            ui.circle(kx, ty + th * 0.5, 6.0, pal.knob_fill);
-            ui.outline(kx - 6.0, ty + th * 0.5 - 6.0, 12.0, 12.0, 6.0, 1.5, pal.music_bar_fill);
+
+        // Active wavy progress curve (soft glow + glossy accent wave + subtle specular top)
+        if fw > 1.0 {
+            let wave_end_trim = if indeterminate { 0.0 } else { 3.0 };
+            let span = (fw - wave_end_trim).max(0.0);
+            if span > 1.0 {
+                if !pal.is_hc {
+                    let glow = (pal.music_bar_fill.0, pal.music_bar_fill.1, pal.music_bar_fill.2, 0x36);
+                    ui.wave_line(tx, cy, span, amp, wl, phase, 6.4, glow);
+                }
+                ui.wave_line(tx, cy, span, amp, wl, phase, 3.0, pal.music_bar_fill);
+                if !pal.is_hc {
+                    ui.wave_line(tx, cy - 0.6, span, amp, wl, phase, 1.0, (255, 255, 255, 0x52));
+                }
+            }
+        }
+
+        // Playhead thumb: sleek vertical pill at rest, circular knob on hover
+        if !indeterminate {
+            let kx = (tx + fw).clamp(tx + 2.0, tx + tw - 2.0);
+            if seek_hov && snap.can_seek {
+                ui.circle(kx, cy, 6.0, pal.knob_fill);
+                ui.outline(kx - 6.0, cy - 6.0, 12.0, 12.0, 6.0, 1.5, pal.music_bar_fill);
+            } else {
+                ui.fill(kx - 1.75, cy - 6.0, 3.5, 12.0, 1.75, pal.knob_fill);
+            }
         }
 
         // Elapsed / Total timestamps (`y = 132..148`, `cy = 140`)
@@ -1506,7 +1569,7 @@ impl IslandTabHost for IslandTabs {
         match self.active_tab {
             IslandTabId::Music => {
                 if self.media.as_ref().is_some_and(|s| s.playing) {
-                    1_000
+                    33
                 } else {
                     0
                 }

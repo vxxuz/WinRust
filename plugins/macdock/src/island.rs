@@ -13,8 +13,9 @@ use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use tiny_skia::{
-    BlendMode, FillRule, FilterQuality, GradientStop, LineCap, LinearGradient, Mask, Paint, Path,
-    PathBuilder, Pixmap, PixmapPaint, Point, RadialGradient, SpreadMode, Stroke, Transform,
+    BlendMode, FillRule, FilterQuality, GradientStop, LineCap, LineJoin, LinearGradient, Mask,
+    Paint, Path, PathBuilder, Pixmap, PixmapPaint, Point, RadialGradient, SpreadMode, Stroke,
+    Transform,
 };
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -272,6 +273,65 @@ impl<'a> IslandUi<'a> {
                 &Stroke {
                     width,
                     line_cap: LineCap::Round,
+                    ..Default::default()
+                },
+                tf,
+                None,
+            );
+        }
+    }
+
+    /// Strokes a smooth sine-wave curve from `(x0, cy)` to `(x0 + span, cy)`.
+    /// Amplitude tapers smoothly to zero at both endpoints so it joins cleanly to thumbs.
+    #[allow(clippy::too_many_arguments)]
+    pub fn wave_line(
+        &mut self,
+        x0: f32,
+        cy: f32,
+        span: f32,
+        amplitude: f32,
+        wavelength: f32,
+        phase: f32,
+        width: f32,
+        c: (u8, u8, u8, u8),
+    ) {
+        if c.3 == 0 || width <= 0.0 || span <= 0.5 {
+            return;
+        }
+        let wl = wavelength.max(4.0);
+        let steps = ((span / 1.5).ceil() as usize).clamp(2, 512);
+        let taper = 6.0f32.min(span * 0.25);
+        let mut pb = PathBuilder::new();
+        for i in 0..=steps {
+            let t = i as f32 / steps as f32;
+            let dx = t * span;
+            let env = if taper > 0.01 {
+                let left = (dx / taper).clamp(0.0, 1.0);
+                let right = ((span - dx) / taper).clamp(0.0, 1.0);
+                let e = left.min(right);
+                e * e * (3.0 - 2.0 * e)
+            } else {
+                1.0
+            };
+            let y = cy + (dx * std::f32::consts::TAU / wl - phase).sin() * amplitude * env;
+            if i == 0 {
+                pb.move_to(x0 + dx, y);
+            } else {
+                pb.line_to(x0 + dx, y);
+            }
+        }
+        if let Some(p) = pb.finish() {
+            let mut paint = Paint::default();
+            paint.set_color(rgba(c));
+            paint.anti_alias = true;
+            let tf = self.tf();
+            self.pm.stroke_path(
+                &p,
+                &paint,
+                &Stroke {
+                    width,
+                    line_cap: LineCap::Round,
+                    line_join: LineJoin::Round,
                     ..Default::default()
                 },
                 tf,
@@ -1596,7 +1656,10 @@ impl IslandOverlay {
         if self.hwnd.0.is_null() {
             return;
         }
-        let ms = self.host.tick_ms();
+        let mut ms = self.host.tick_ms();
+        if self.reduce_motion && ms > 0 && ms < 1_000 {
+            ms = 1_000;
+        }
         unsafe {
             if ms != self.active_tab_timer_ms {
                 if ms > 0 {
