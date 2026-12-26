@@ -28,13 +28,11 @@ use crate::winrust_adapter::{log_diagnostic, spawn_guarded};
 const OFF: (u8, u8, u8, u8) = (255, 255, 255, 0x30);
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
-// Control Center appearance palettes:
-// - Dark Mode ON  -> pure transparent black (`rgba(0,0,0,184)`) with light ink.
-// - Dark Mode OFF -> translucent white frosted panel with dark ink.
+// Control Center appearance:
+// - Dark Mode OFF -> original 45% translucent Liquid Glass (`PANEL_FILL` / `PANEL_RIM`).
+// - Dark Mode ON  -> pure transparent black (`rgba(0,0,0,184)`) with subtle rim.
 const CC_DARK_PANEL_FILL: (u8, u8, u8, u8) = (0x00, 0x00, 0x00, 0xB8);
 const CC_DARK_PANEL_RIM: (u8, u8, u8, u8) = (0xFF, 0xFF, 0xFF, 0x22);
-const CC_LIGHT_PANEL_FILL: (u8, u8, u8, u8) = (0xF5, 0xF5, 0xF8, 0xCC);
-const CC_LIGHT_PANEL_RIM: (u8, u8, u8, u8) = (0x00, 0x00, 0x00, 0x22);
 
 #[derive(Clone, Copy)]
 struct CcPal {
@@ -71,8 +69,8 @@ fn cc_pal(dark: bool) -> CcPal {
     if dark {
         CcPal {
             dark: true,
-            tile_bg: (255, 255, 255, 0x16),
-            tile_rim: (255, 255, 255, 0x18),
+            tile_bg: (255, 255, 255, 0x10),
+            tile_rim: (255, 255, 255, 0x14),
             off_circle: OFF,
             ink_pri: white(0xF2),
             ink_sec: white(0x99),
@@ -86,9 +84,40 @@ fn cc_pal(dark: bool) -> CcPal {
             slider_fill: white(0xFF),
             slider_rim: None,
             slider_glyph: (0x45, 0x45, 0x4A, 0xFF),
-            footer_bg: white(0x14),
-            footer_hov: white(0x22),
+            footer_bg: white(0x12),
+            footer_hov: white(0x20),
             dual_ring: (0x08, 0x08, 0x0A, 0xFF),
+            vpn_ink: (0x93, 0xC5, 0xFD, 0xFF),
+            saver_ink: (0xFF, 0xD6, 0x8A, 0xF2),
+            bat_outline: white(0xCC),
+            bat_track: white(0x26),
+            note_box_bg: white(0x0F),
+            note_box_rim: white(0x1A),
+            eth_card_bg: white(0x10),
+            eth_card_rim: white(0x14),
+        }
+    } else {
+        // Original 45% translucent Liquid Glass appearance.
+        CcPal {
+            dark: true,
+            tile_bg: white(0x14),
+            tile_rim: white(0x14),
+            off_circle: OFF,
+            ink_pri: white(0xF2),
+            ink_sec: white(0x99),
+            ink_muted: white(0x80),
+            ink_off_glyph: white(0xFF),
+            ink_dim_glyph: white(0x80),
+            hover_bg: white(0x1C),
+            hover_soft: white(0x10),
+            divider: white(0x1A),
+            slider_track: OFF,
+            slider_fill: white(0xFF),
+            slider_rim: None,
+            slider_glyph: (0x55, 0x55, 0x5A, 0xFF),
+            footer_bg: white(0x13),
+            footer_hov: white(0x20),
+            dual_ring: (0x1C, 0x1C, 0x1F, 0xFF),
             vpn_ink: (0x93, 0xC5, 0xFD, 0xFF),
             saver_ink: (0xFF, 0xD6, 0x8A, 0xF2),
             bat_outline: white(0xCC),
@@ -97,36 +126,6 @@ fn cc_pal(dark: bool) -> CcPal {
             note_box_rim: white(0x1A),
             eth_card_bg: white(0x12),
             eth_card_rim: white(0x14),
-        }
-    } else {
-        CcPal {
-            dark: false,
-            tile_bg: (255, 255, 255, 0xB8),
-            tile_rim: (0, 0, 0, 0x16),
-            off_circle: (0, 0, 0, 0x18),
-            ink_pri: (0x14, 0x14, 0x18, 0xF2),
-            ink_sec: (0x3A, 0x3A, 0x44, 0xC8),
-            ink_muted: (0x52, 0x52, 0x5C, 0xC4),
-            ink_off_glyph: (0x1E, 0x1E, 0x24, 0xE6),
-            ink_dim_glyph: (0x4A, 0x4A, 0x54, 0xB0),
-            hover_bg: (0, 0, 0, 0x12),
-            hover_soft: (0, 0, 0, 0x0C),
-            divider: (0, 0, 0, 0x18),
-            slider_track: (0, 0, 0, 0x18),
-            slider_fill: (255, 255, 255, 0xF8),
-            slider_rim: Some((0, 0, 0, 0x1A)),
-            slider_glyph: (0x3C, 0x3C, 0x44, 0xFF),
-            footer_bg: (0, 0, 0, 0x0E),
-            footer_hov: (0, 0, 0, 0x18),
-            dual_ring: (0xF2, 0xF2, 0xF6, 0xFF),
-            vpn_ink: (0x00, 0x5A, 0xB5, 0xFF),
-            saver_ink: (0x8A, 0x4B, 0x00, 0xF2),
-            bat_outline: (0x28, 0x28, 0x30, 0xCC),
-            bat_track: (0, 0, 0, 0x1A),
-            note_box_bg: (255, 255, 255, 0x98),
-            note_box_rim: (0, 0, 0, 0x18),
-            eth_card_bg: (255, 255, 255, 0xB8),
-            eth_card_rim: (0, 0, 0, 0x16),
         }
     }
 }
@@ -457,11 +456,11 @@ impl Content for ControlCenter {
     }
 
     fn panel_fill(&self) -> Option<(u8, u8, u8, u8)> {
-        Some(if self.dark { CC_DARK_PANEL_FILL } else { CC_LIGHT_PANEL_FILL })
+        self.dark.then_some(CC_DARK_PANEL_FILL)
     }
 
     fn panel_rim(&self) -> Option<(u8, u8, u8, u8)> {
-        Some(if self.dark { CC_DARK_PANEL_RIM } else { CC_LIGHT_PANEL_RIM })
+        self.dark.then_some(CC_DARK_PANEL_RIM)
     }
 
     fn setting_changed(&mut self) {
@@ -1090,7 +1089,7 @@ impl ControlCenter {
                 ui.fill(6.0, y, w - 12.0, 1.0, 0.0, pal.divider);
                 y += 8.0;
             }
-            y = self.wifi.draw_embedded(ui, y, snap.wifi_toggling, self.dark);
+            y = self.wifi.draw_embedded(ui, y, snap.wifi_toggling, true);
         } else {
             y += 8.0;
             let bh = 40.0;
