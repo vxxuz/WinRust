@@ -5,32 +5,30 @@
 <p align="center"><b>Your Windows, minus the bloat.</b><br>The taskbar, File Explorer, file search and Task Manager rebuilt in Rust: native, tiny and fast.</p>
 
 <p align="center">
-  <a href="https://github.com/Lemxy/WinRust/releases/latest"><img src="https://img.shields.io/github/v/release/Lemxy/WinRust?style=for-the-badge&logo=github&label=release&color=B7410E" alt="Latest release"></a>
-  <a href="https://github.com/Lemxy/WinRust/releases"><img src="https://img.shields.io/github/downloads/Lemxy/WinRust/total?style=for-the-badge&label=downloads&color=0078D4" alt="Downloads"></a>
-  <a href="https://github.com/Lemxy/WinRust/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Lemxy/WinRust/build.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=build" alt="Build"></a>
-  <a href="https://discord.gg/5H4r7kBsxP"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord"></a>
+  <a href="https://github.com/vxxuz/WinRust/releases/latest"><img src="https://img.shields.io/github/v/release/vxxuz/WinRust?style=for-the-badge&logo=github&label=release&color=B7410E" alt="Latest release"></a>
+  <a href="https://github.com/vxxuz/WinRust/releases"><img src="https://img.shields.io/github/downloads/vxxuz/WinRust/total?style=for-the-badge&label=downloads&color=0078D4" alt="Downloads"></a>
+  <a href="https://github.com/vxxuz/WinRust/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/vxxuz/WinRust/build.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=build" alt="Build"></a>
 </p>
 <p align="center">
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078D4?style=flat-square" alt="Windows 10 | 11 x64">
   <img src="https://img.shields.io/badge/made%20with-Rust-B7410E?style=flat-square&logo=rust&logoColor=white" alt="Rust">
-  <img src="https://img.shields.io/badge/no-.NET%20%C2%B7%20Electron-6E5494?style=flat-square" alt="No .NET, no Electron">
+  <img src="https://img.shields.io/badge/version-v0.8.7-2EA043?style=flat-square" alt="Version v0.8.7">
   <img src="https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-555?style=flat-square" alt="License">
-  <a href="https://github.com/Lemxy/WinRust/stargazers"><img src="https://img.shields.io/github/stars/Lemxy/WinRust?style=flat-square&logo=github&color=E3B341" alt="Stars"></a>
+  <a href="https://github.com/vxxuz/WinRust/stargazers"><img src="https://img.shields.io/github/stars/vxxuz/WinRust?style=flat-square&logo=github&color=E3B341" alt="Stars"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Lemxy/WinRust/releases/latest"><b>⬇ Download WinRust.exe</b></a> ·
+  <a href="https://github.com/vxxuz/WinRust/releases/latest"><b>⬇ Download WinRust.exe (v0.8.7)</b></a> ·
+  <a href="#whats-new-in-v087">What's new</a> ·
   <a href="#install">Install</a> ·
-  <a href="#what-gets-installed">What's inside</a> ·
-  <a href="#community">Community</a> ·
-  <a href="https://discord.gg/5H4r7kBsxP">Discord</a>
+  <a href="#what-gets-installed">What's inside</a>
 </p>
 
-<p align="center">English | <a href="README.ru.md">Русский</a> | <a href="README.ja.md">日本語</a> | <a href="README.pt-BR.md">Português (Brasil)</a> | <a href="README.zh.md">简体中文</a> | <a href="README.ko.md">한국어</a> | <a href="README.ko.md">한국어</a></p>
+<p align="center">English | <a href="README.ru.md">Русский</a> | <a href="README.ja.md">日本語</a> | <a href="README.pt-BR.md">Português (Brasil)</a> | <a href="README.zh.md">简体中文</a> | <a href="README.ko.md">한국어</a></p>
 
 <p align="center">
-  <a href="https://github.com/Lemxy/WinRust/releases/latest"><img src="https://img.shields.io/github/v/release/Lemxy/WinRust?style=flat-square&color=4FC3F7" alt="Latest release"></a>
-  <a href="https://github.com/Lemxy/WinRust/releases"><img src="https://img.shields.io/github/downloads/Lemxy/WinRust/total?style=flat-square&color=4FC3F7" alt="Total downloads"></a>
+  <a href="https://github.com/vxxuz/WinRust/releases/latest"><img src="https://img.shields.io/github/v/release/vxxuz/WinRust?style=flat-square&color=4FC3F7" alt="Latest release"></a>
+  <a href="https://github.com/vxxuz/WinRust/releases"><img src="https://img.shields.io/github/downloads/vxxuz/WinRust/total?style=flat-square&color=4FC3F7" alt="Total downloads"></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-4FC3F7?style=flat-square" alt="Platform: Windows 10 | 11">
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue?style=flat-square" alt="License: MIT OR Apache-2.0"></a>
 </p>
@@ -40,9 +38,23 @@
 > [!WARNING]
 > **Read this first.** WinRust turns off Windows Search, hides the taskbar and can turn off Explorer as the shell. The exe is not code-signed, so SmartScreen will warn you. A restore point is created before install, but try it on a spare machine or a VM first.
 >
-> **Download only from [GitHub Releases](https://github.com/Lemxy/WinRust/releases).** WinRust has no website: `winrust.com` is not ours.
+> **Download only from [GitHub Releases](https://github.com/vxxuz/WinRust/releases).** WinRust has no website: `winrust.com` is not ours.
 >
-> **Optional Arke file manager (`AGPL-3.0-only`):** when opted in, WinRust installs [Koimsurai/Arke v0.13.2](https://github.com/Koimsurai/Arke/releases/tag/v0.13.2) as a separate companion (*mere aggregate*, never embedded in `WinRust.exe`, verified via SHA-256 + Minisign). Upstream `arke-0.13.2.exe` is unsigned (SmartScreen may warn). Download Arke only from `https://github.com/Koimsurai/Arke/releases` — `arke-explorer.com` and `github.com/arke-file-explorer` are NOT affiliated.
+> **Optional Arke file manager (`AGPL-3.0-only`):** when opted in, WinRust installs [Koimsurai/Arke](https://github.com/Koimsurai/Arke/releases) as a separate companion (*mere aggregate*, never embedded in `WinRust.exe`, verified via SHA-256 + Minisign) and supports updating Arke to the latest verified release via Settings → About or CLI. Download Arke only from `https://github.com/Koimsurai/Arke/releases` — `arke-explorer.com` and `github.com/arke-file-explorer` are NOT affiliated.
+
+## What's New in v0.8.7
+
+- **BoringNotch-style Dynamic Island (`MacDock` / `topbar.exe`):**
+  - Sleek wide landscape (`548 × 188 DIP`) **pure transparent black** Dynamic Island with clean header (4 circular tab icons, centered live clock, right-aligned battery indicator — unused collapse arrow removed) and flicker-free click/focus handling.
+  - **Music tab:** animated wavy progress bar & 5-bar mini equalizer alongside a read-only 5-day Week Calendar strip.
+  - **Live Hardware Monitor temperatures (CPU + GPU):** vendor-neutral GPU temperature via `D3DKMTQueryAdapterInfo` (AMD, NVIDIA, Intel) plus bundled headless LocalSystem sensor daemon (`WinRustLhmSensor.exe` + `LibreHardwareMonitorLib` v0.9.6 + signed `PawnIO` 2.2.0 driver over read-only shared memory `Global\WinRust_LHM_Temp`).
+- **Control Center:** keeps the original 45% translucent Liquid Glass look when Dark Mode is off, and switches to **pure transparent black** (`rgba(0, 0, 0, 184)`) when Dark Mode is enabled — synced 2-way with WinRust Settings.
+- **WinRust Settings (`rust-settings.exe`):**
+  - **Light (white) theme by default**, dynamically linked 2-way with **Display → Dark mode** and **Control Center → Dark Mode** (`AppsUseLightTheme` / `SystemUsesLightTheme`).
+  - Native **Time & date** tab (live clock, NTP auto-sync & Sync Now, NTP server selector, Windows time zones, manual date/time prompts) replacing `ms-settings:dateandtime`.
+  - **Dock** (auto-hide default `Always`, light mode, clock format/seconds/date, glass tint, animations) and **Right-click menu** integrated inside **Personalization**.
+  - Removed Windows Update tab and WinRust auto-update checks; added one-click **Arke** update in **About**.
+- **MacDock Window Switching:** reliably brings clicked or restored dock windows to the foreground.
 
 ## Why WinRust
 
@@ -71,7 +83,7 @@
 
 ## Install
 
-1. Download `WinRust.exe` from the [latest release](https://github.com/Lemxy/WinRust/releases/latest) (Windows 10/11, x64).
+1. Download `WinRust.exe` from the [latest release](https://github.com/vxxuz/WinRust/releases/latest) (Windows 10/11, x64).
 2. Run it as administrator.
 3. Pick **Express (recommended)** and press **Install**: search, Task Manager, the bar, Settings, disk analysis and the photo viewer, nothing removed and Explorer left in place. Or pick **Custom (advanced)** to tick the components yourself, including `rust-explorer` (replaces the Windows Explorer shell; also the **Replace Explorer** switch behind the gear on the topbar row) and the extras. They are installed in the right order; one that fails or is skipped does not stop the others, and the last page lists each component with its result.
 
@@ -105,13 +117,13 @@ On uninstall, `rust-explorer` restores the service startup values and the svchos
 |---|---|---|
 | **rust-search** | File search over all NTFS drives, Alt+Space. With topbar, Win+R opens its Run mode: history, folder completion (Tab), Ctrl+Shift+Enter runs as administrator. Win+S opens the search too. Instant rows above the files: a calculator (`2+2*2`, Enter copies), Windows tools and settings by name, `kill <name>` ends a program, the commands of your mods. The **mod store** is pinned at the top of Start (or type `mods`): community mods in the WinRust mod language (hotkeys, search commands, timers, reactions to windows / battery / clipboard, widgets on the bar, text expansions; sandboxed, with permissions shown before installing), marked **✓ Checked by a moderator** when reviewed and signed ([make your own](mods/README.md)) | Disables the Windows Search service, blocks SearchHost.exe, hides the taskbar search box |
 | **rtaskmgr-win32** | Task Manager (Ctrl+Shift+Esc opens it) | `taskmgr.exe` is redirected to it (the system file is untouched). Also installs the **rs-du** disk cleaner. The **Speed** page has opt-in, reversible switches: Game / Work profiles (stop background services, close launchers or sync apps, start them again; while Game is on, background programs that keep a CPU core busy get efficiency mode), clear the memory standby cache (now, or automatically while topbar runs), block the Windows Start menu, widgets and Phone Link processes, one weekly `winget upgrade` instead of third-party updaters, Defender exclusions for build caches and game libraries, faster NTFS (no last-access times, no 8.3 names), an ad-blocking hosts file, less background work (Store apps kept out of the background, no peer-to-peer update sharing, no startup delay), and turning off virtualization-based security / memory integrity (faster games, weaker kernel protection; asks first). **Startup** also lists logon/boot tasks and third-party auto-start services, with how much each slowed the last boots (Windows' own boot log). **What's slow** shows driver time (DPC/interrupts), hung windows, slow disk and boot times. Uninstall turns all of it back |
-| **topbar** | A Windows 11-style bar: windows, clock, volume, menus Pop-up notifications without Explorer; Search, Task View and the gear can be hidden; a wide search field, text size and a touch keyboard button. New options: the app row centered; each bar showing only its monitor's windows; previews on click for several windows; PrtSc capturing a region; no Alt+Tab hover or store banner. A click on a notification shows its full text, and the network list has a VPN button. | Hides the stock taskbar. Also installs **reshell** (hotkeys: Win+Ctrl+1/2/3 and Win+\` switch desktops (Win+1..9 open the bar's app buttons), Win+D shows the desktop, Win+I opens Settings, Win+E the file manager; brings the taskbar back if the bar dies), **rs-du**, and a block in your PowerShell profile (`zoxide`, `grep`=rg, `ll`=eza, `cat`=bat; does nothing if they are missing). The gear (or **Bar settings** in the bar's right-click menu) opens a settings window with sections on the left: Theme and colors (the style, any colour of the bar and the WinRust windows, the bar's opacity), Saved looks (save your own looks and switch between them), Position and size (bottom / top / left / right edge, auto-hide, bar, icon and text size), Buttons on the bar (centered or at the left end like Windows 10, Start in the far left corner, which buttons show), Windows and notifications (snapping, tiling, a bar on every monitor, Alt+Tab), Language and Reset; changes apply at once, the keyboard works too (arrows, Enter, Tab, Esc). App buttons are reordered by dragging Also: Start groups apps by their Start menu folder (pinned apps stay on top, the rest stay listed); with the wide search field on, you type right in it and the results open over it; built-in CPU and memory widgets; each extra monitor's bar can show its own tray icons; a middle click while dragging a window sends it to the next monitor. |
+| **topbar** | **MacDock** liquid-glass dock (Auto-Hide `Always` by default, foreground-reliable window restore) + top menu bar with **BoringNotch-style transparent black Dynamic Island** (animated wavy Music player + read-only 5-day Week Calendar strip, Notifications, Calendar, and live CPU/GPU Hardware Monitor) and **Control Center** (original translucent glass in Light Mode, pure transparent black in Dark Mode). | Hides the stock taskbar. Also installs **reshell** (hotkeys: Win+Ctrl+1/2/3 and Win+\` switch desktops, Win+D shows desktop, Win+I opens Settings, Win+E opens file manager; brings the taskbar back if the bar dies), **rs-du**, and the bundled headless **`WinRustLhmSensor.exe`** LocalSystem task (`LibreHardwareMonitorLib` v0.9.6 + `PawnIO` 2.2.0) for real-time CPU temperatures (automatically removed on uninstall). Dock configuration lives inside **WinRust Settings → Personalization → Dock**. |
 | **rust-explorer** | **Arke v0.13.2** (`AGPL-3.0-only`, separate companion file manager in `%ProgramFiles%\WinRust-Arke\`) + **rs-desktop** (`MIT OR Apache-2.0`, lightweight WinRust desktop host). | Folders and drives open in Arke (`arke.exe "<path>"`); **Explorer stops being the shell** (comes back by itself if topbar fails; requires a clean sign-out/sign-in when switching shell mode). Arke is NEVER embedded in `WinRust.exe` and is updated separately. Requires topbar |
 | **rust-explorer-app** | Standalone **Arke v0.13.2** (`AGPL-3.0-only` companion) next to the regular Windows taskbar ("Arke (WinRust)" in Start); topbar is not needed. In Custom under Extras | Separate companion folder `%ProgramFiles%\WinRust-Arke\` (with `LICENSE`, `NOTICE`, `SOURCE_OFFER.txt`) and a Start shortcut |
 | **wiztree** | A disk-usage map ("WinRust Disk" in Start) | Nothing, apart from the file and a shortcut |
 | **photoview** | A fast photo viewer | Adds it to "Open with" (it does not become the default) |
 | **wintools** | Own Notepad, Calculator, Registry Editor, Event Viewer, Device Manager, Disk Management, media player and notification popups. Disk Management formats, resizes, creates and deletes only non-system volumes; notifications show only its own | Follow the chosen WinRust style. Replaces Notepad, Calculator, regedit, Event Viewer, Device Manager, Disk Management and Windows Media Player through IFEO; uninstall brings them back |
-| **rust-settings** | Settings in Rust: display (resolution, refresh rate), sound (volume), power plan and drive space, per-app volume and device choice, night light, display arrangement by dragging, network adapters, Wi-Fi on every adapter (password or 802.1X), VPN and proxy, mobile hotspot (name, password), Bluetooth, apps, Windows Update, disk cleanup, theme, about The **Right-click menu** page turns off what programs add to that menu (reversible, takes effect after the file manager restarts). Bluetooth file transfer, data received and sent per adapter, and programs with size and install date. | Nothing, apart from the file and a shortcut. Win+I and the bar menus open this window instead of Windows Settings (only a few rare pages still open the system ones) |
+| **rust-settings** | Settings in Rust (**white/light theme by default**, synced with Dark Mode): **Display** (resolution, refresh rate, scale, orientation, HDR, **Dark mode** linked 2-way with Control Center, night light, multi-display drag arrangement), **Sound** (devices, per-app volume), **Power & storage** (battery, power plan, drives, disk cleanup), **Network** (adapters, Wi-Fi/802.1X, hotspot, VPN, proxy), **Bluetooth** (pairing & file transfer), **Apps**, **Personalization** (language, wallpaper, theme, integrated **Dock** settings, and **Right-click menu** blocker), native **Time & date** (live clock, NTP auto-sync/sync now, time zones, manual date/time), and **About** (with Arke updater). | Nothing, apart from the file and a shortcut. Win+I, `ms-settings:dateandtime`, and the bar menus open this window instead of Windows Settings (only a few rare pages still open the system ones). No Windows Update tab or auto-updater. |
 | **debloat** | Off: telemetry, diagnostics, Copilot, Recall, Start ads, Edge in the background | Services and registry policies; old values are saved and restored on uninstall. **Command line only:** `install debloat --yes` |
 | **purge** | Removes the bundled junk like Tiny11 does: Clipchamp, News, Weather, Xbox overlays, Teams, Cortana, Widgets, Skype and more, plus telemetry tasks | **IRREVERSIBLE, no undo.** Apps are removed for all users and from the image; the Store, Settings, Start and runtimes stay. Run `purge.exe` first: it only lists. **Command line only:** `install purge --yes` (OneDrive and Edge: `purge.exe --apply --onedrive --edge`) |
 
@@ -187,7 +199,7 @@ What changed: the bar follows window events instead of listing every window twic
 </p>
 <p align="center">Questions, help, ideas and your setups: chat with other users and the developer, in English and Russian.</p>
 
-- **Found a bug or want a feature?** [Open an issue](https://github.com/Lemxy/WinRust/issues/new). Say your Windows version and which plugins are installed; if the installer is involved, attach the end of `%ProgramData%\plugin-launcher\install.log`. English or Russian are both fine.
+- **Found a bug or want a feature?** [Open an issue](https://github.com/vxxuz/WinRust/issues/new). Say your Windows version and which plugins are installed; if the installer is involved, attach the end of `%ProgramData%\plugin-launcher\install.log`. English or Russian are both fine.
 - **Pull requests are welcome.** One fix or one feature per PR, built and tested (`cargo test --workspace`). Big PRs that mix many changes are hard to review and get closed.
 - **Translations** live in the code: the `t!` / `tf!` macros in `common/`. A new language means adding it there and to every text.
 
@@ -266,5 +278,5 @@ WinRust and its embedded plugins (including `rs-desktop.exe`) are licensed under
 
 <p align="center">
   <img src="assets/logo.svg" alt="" width="42"><br>
-  <sub>Made with Rust · <a href="https://discord.gg/5H4r7kBsxP">Discord</a> · <a href="https://github.com/Lemxy/WinRust/issues/new">Report a bug</a> · Star the repo if WinRust helps you</sub>
+  <sub>Made with Rust · <a href="https://github.com/vxxuz/WinRust/issues/new">Report a bug</a> · Star the repo if WinRust helps you</sub>
 </p>
