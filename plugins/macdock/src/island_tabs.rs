@@ -107,7 +107,6 @@ const ID_MUSIC_PLAY: u32 = 12;
 const ID_MUSIC_NEXT: u32 = 13;
 const ID_MUSIC_REFRESH: u32 = 14;
 const ID_MUSIC_RETRY: u32 = 15;
-const ID_HOME_CAL: u32 = 16;
 
 const ID_NOTIF_SETTINGS: u32 = 20;
 const ID_NOTIF_CENTER: u32 = 21;
@@ -591,11 +590,7 @@ impl IslandTabs {
     }
 
     fn draw_home_mini_calendar(&self, ui: &mut IslandUi<'_>, pal: &Palette) {
-        let [rx, ry, rw, rh] = HOME_CAL_RECT;
-        let hov = ui.hit(ID_HOME_CAL, rx, ry, rw, rh);
-        if hov && !pal.is_hc {
-            ui.fill(rx - 4.0, ry - 2.0, rw + 8.0, rh + 4.0, 12.0, (255, 255, 255, 0x0A));
-        }
+        let [rx, _, rw, _] = HOME_CAL_RECT;
 
         let today = fly_cal::today();
         let strip = week_strip(today);
@@ -1451,10 +1446,6 @@ impl IslandTabs {
     fn hit_id_at(&self, tab: IslandTabId, x: f32, y: f32) -> Option<u32> {
         match tab {
             IslandTabId::Music => {
-                let [hcx, hcy, hcw, hch] = HOME_CAL_RECT;
-                if Rect::new(hcx, hcy, hcw, hch).contains(x, y) {
-                    return Some(ID_HOME_CAL);
-                }
                 if self.media.is_none() {
                     let [bx, by, bw, bh] = MUSIC_CTA_RECT;
                     if Rect::new(bx, by, bw, bh).contains(x, y) {
@@ -1688,10 +1679,6 @@ impl IslandTabHost for IslandTabs {
         self.disk_just_clicked = false;
         match tab {
             IslandTabId::Music => {
-                let [hcx, hcy, hcw, hch] = HOME_CAL_RECT;
-                if Rect::new(hcx, hcy, hcw, hch).contains(x_dip, y_dip) {
-                    return IslandAction::OpenSettings(URI_DATETIME_SETTINGS);
-                }
                 let Some(snap) = self.media.as_ref() else {
                     let [bx, by, bw, bh] = MUSIC_CTA_RECT;
                     if Rect::new(bx, by, bw, bh).contains(x_dip, y_dip)
