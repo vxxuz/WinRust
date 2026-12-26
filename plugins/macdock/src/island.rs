@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use tiny_skia::{
-    BlendMode, FillRule, FilterQuality, LineCap, Mask, Paint, PathBuilder, Pixmap, PixmapPaint,
-    Stroke, Transform,
+    BlendMode, FillRule, FilterQuality, GradientStop, LineCap, LinearGradient, Mask, Paint, Path,
+    PathBuilder, Pixmap, PixmapPaint, Point, RadialGradient, SpreadMode, Stroke, Transform,
 };
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -612,16 +612,215 @@ pub enum IslandEv {
 
 /// Sub-shell token literals not listed in the 78 `visual_tokens.rs` `pub const`
 /// delta (each tagged with its canonical `dsg4_sa1-design-tokens.json` `v3.0.0` path).
+#[allow(dead_code)]
 const COLOR_RIM_TRANSPARENT: [u8; 4] = [0xFF, 0xFF, 0xFF, 0x24]; // component.dynamic_island.rim_transparent_rgba8
-const COLOR_GRIP_PILL: [u8; 4] = [0xFF, 0xFF, 0xFF, 0x38]; // component.dynamic_island.grip_pill_rgba8
-const COLOR_TAB_STRIP_BG: [u8; 4] = [0xFF, 0xFF, 0xFF, 0x0F]; // component.dynamic_island.tab_strip_bg_rgba8
-const COLOR_TAB_ACTIVE_FILL: [u8; 4] = [0xFF, 0xFF, 0xFF, 0x24]; // component.dynamic_island.tab_active_fill_rgba8
+const COLOR_GRIP_PILL: [u8; 4] = [0xFF, 0xFF, 0xFF, 0x44]; // glossy-doff grip pill
+const COLOR_TAB_STRIP_BG: [u8; 4] = [0x00, 0x00, 0x00, 0x46]; // recessed smoked doff track
+const COLOR_TAB_STRIP_RIM: [u8; 4] = [0xFF, 0xFF, 0xFF, 0x1A]; // subtle glossy track hairline
+const COLOR_TAB_ACTIVE_FILL: [u8; 4] = [0xFF, 0xFF, 0xFF, 0x28]; // elevated glossy active tab
+const COLOR_TAB_ACTIVE_RIM: [u8; 4] = [0xFF, 0xFF, 0xFF, 0x36]; // specular active tab rim
 const COLOR_TAB_HOVER_FILL: [u8; 4] = [0xFF, 0xFF, 0xFF, 0x1A]; // component.dynamic_island.tab_hover_fill_rgba8
 const COLOR_TAB_ACTIVE_INK: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xFF]; // component.dynamic_island.tab_active_ink_rgba8
 const COLOR_A11Y07_WHITE_69: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xB0]; // primitive.color.neutral.white_69 (A11Y-07)
 const COLOR_ISLAND_FOCUS_RING: [u8; 4] = [0x8A, 0xC4, 0xFF, 0xFF]; // component.dynamic_island.focus_ring_dark_rgba8
-const COLOR_COLLAPSE_BTN_BG: [u8; 4] = [0xFF, 0xFF, 0xFF, 0x0F]; // DSG4-M05 header collapse button idle
-const COLOR_COLLAPSE_BTN_HOVER: [u8; 4] = [0xFF, 0xFF, 0xFF, 0x1F]; // primitive.color.neutral.white_12
+const COLOR_COLLAPSE_BTN_BG: [u8; 4] = [0xFF, 0xFF, 0xFF, 0x12]; // glossy-doff collapse button idle
+const COLOR_COLLAPSE_BTN_HOVER: [u8; 4] = [0xFF, 0xFF, 0xFF, 0x26]; // glossy-doff collapse button hover
+const COLOR_COLLAPSE_BTN_RIM: [u8; 4] = [0xFF, 0xFF, 0xFF, 0x22]; // subtle glossy button rim
+
+fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
+    let t = t.clamp(0.0, 1.0);
+    (a as f32 + (b as f32 - a as f32) * t).round().clamp(0.0, 255.0) as u8
+}
+
+/// Renders the Glossy Doff (smoked satin matte + glossy wet-glass top reflection +
+/// subtle bottom refraction) body inside an already-built Dynamic Island notch `path`.
+/// Caller handles High Contrast separately; this runs for Win11Dark / Win10Fallback.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_glossy_doff_fill(
+    pm: &mut Pixmap,
+    path: &Path,
+    x0_px: f32,
+    outer_w_px: f32,
+    h_px: f32,
+    dpi: f32,
+    hover: bool,
+    solid_mix: f32,
+    replace_base: bool,
+) {
+    let h = h_px.max(1.0);
+    let w = outer_w_px.max(1.0);
+    let solid = solid_mix.clamp(0.0, 1.0);
+
+    // 1. Base smoked doff satin vertical gradient.
+    let a0 = lerp_u8(226, 250, solid);
+    let a1 = lerp_u8(236, 252, solid);
+    let a2 = lerp_u8(242, 254, solid);
+    let a3 = lerp_u8(238, 252, solid);
+    let top_rgb = if hover { (50, 54, 66) } else { (42, 45, 55) };
+    let mut base_paint = Paint::default();
+    base_paint.anti_alias = true;
+    base_paint.blend_mode = if replace_base {
+        BlendMode::Source
+    } else {
+        BlendMode::SourceOver
+    };
+    if let Some(grad) = LinearGradient::new(
+        Point::from_xy(0.0, 0.0),
+        Point::from_xy(0.0, h),
+        vec![
+            GradientStop::new(0.0, rgba((top_rgb.0, top_rgb.1, top_rgb.2, a0))),
+            GradientStop::new(0.32, rgba((20, 22, 28, a1))),
+            GradientStop::new(0.76, rgba((13, 14, 19, a2))),
+            GradientStop::new(1.0, rgba((26, 29, 38, a3))),
+        ],
+        SpreadMode::Pad,
+        Transform::identity(),
+    ) {
+        base_paint.shader = grad;
+    } else {
+        base_paint.set_color(rgba((18, 19, 24, a1)));
+    }
+    pm.fill_path(path, &base_paint, FillRule::Winding, Transform::identity(), None);
+
+    // 2. Soft upper-center satin doff diffusion bloom (velvet frosted depth).
+    let cx = x0_px + w * 0.5;
+    let rad = (w * 0.52).max(h * 0.85);
+    if let Some(bloom) = RadialGradient::new(
+        Point::from_xy(cx, -h * 0.10),
+        Point::from_xy(cx, -h * 0.10),
+        rad,
+        vec![
+            GradientStop::new(0.0, rgba((255, 255, 255, if hover { 34 } else { 24 }))),
+            GradientStop::new(0.55, rgba((210, 222, 248, if hover { 12 } else { 8 }))),
+            GradientStop::new(1.0, rgba((255, 255, 255, 0))),
+        ],
+        SpreadMode::Pad,
+        Transform::identity(),
+    ) {
+        let mut bp = Paint::default();
+        bp.anti_alias = true;
+        bp.shader = bloom;
+        pm.fill_path(path, &bp, FillRule::Winding, Transform::identity(), None);
+    }
+
+    // 3. Crisp glossy top specular reflection band (wet-glass sheen).
+    let gloss_h = (h * 0.45).min(42.0 * dpi).max(8.0 * dpi);
+    if let Some(gloss) = LinearGradient::new(
+        Point::from_xy(0.0, 0.0),
+        Point::from_xy(0.0, gloss_h),
+        vec![
+            GradientStop::new(0.0, rgba((255, 255, 255, if hover { 84 } else { 68 }))),
+            GradientStop::new(0.22, rgba((255, 255, 255, if hover { 38 } else { 28 }))),
+            GradientStop::new(0.60, rgba((255, 255, 255, if hover { 11 } else { 7 }))),
+            GradientStop::new(1.0, rgba((255, 255, 255, 0))),
+        ],
+        SpreadMode::Pad,
+        Transform::identity(),
+    ) {
+        let mut gp = Paint::default();
+        gp.anti_alias = true;
+        gp.shader = gloss;
+        pm.fill_path(path, &gp, FillRule::Winding, Transform::identity(), None);
+    }
+
+    // 4. Subtle bottom internal glass catchlight along the lower lip.
+    let lip_h = (h * 0.22).min(22.0 * dpi).max(4.0 * dpi);
+    if let Some(lip) = LinearGradient::new(
+        Point::from_xy(0.0, (h - lip_h).max(0.0)),
+        Point::from_xy(0.0, h),
+        vec![
+            GradientStop::new(0.0, rgba((255, 255, 255, 0))),
+            GradientStop::new(0.68, rgba((195, 215, 255, if hover { 15 } else { 10 }))),
+            GradientStop::new(1.0, rgba((255, 255, 255, if hover { 30 } else { 20 }))),
+        ],
+        SpreadMode::Pad,
+        Transform::identity(),
+    ) {
+        let mut lp = Paint::default();
+        lp.anti_alias = true;
+        lp.shader = lip;
+        pm.fill_path(path, &lp, FillRule::Winding, Transform::identity(), None);
+    }
+}
+
+/// Strokes the Glossy Doff glass rim (inner dark thickness bevel + dual-tone glossy specular rim).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_glossy_doff_rim(
+    pm: &mut Pixmap,
+    x0_px: f32,
+    bw_px: f32,
+    h_px: f32,
+    r_px: f32,
+    sh_px: f32,
+    rim_w_px: f32,
+    hover: bool,
+) {
+    let w_px = rim_w_px.max(1.0);
+    // Inner dark glass bevel for thick smoked-glass depth.
+    if let Some(inner) = island_layout::build_notch_rim_inset_path(
+        x0_px,
+        0.0,
+        bw_px,
+        h_px,
+        r_px,
+        sh_px,
+        w_px * 1.55,
+    ) {
+        let mut ip = Paint::default();
+        ip.set_color(rgba((0, 0, 0, 88)));
+        ip.anti_alias = true;
+        pm.stroke_path(
+            &inner,
+            &ip,
+            &Stroke {
+                width: (w_px * 1.15).max(1.0),
+                ..Default::default()
+            },
+            Transform::identity(),
+            None,
+        );
+    }
+
+    // Outer dual-tone specular glass hairline (bright crown + soft frosted sides + bottom catchlight).
+    if let Some(rim) = island_layout::build_notch_rim_inset_path(
+        x0_px,
+        0.0,
+        bw_px,
+        h_px,
+        r_px,
+        sh_px,
+        w_px * 0.5,
+    ) {
+        let mut rp = Paint::default();
+        rp.anti_alias = true;
+        if let Some(grad) = LinearGradient::new(
+            Point::from_xy(0.0, 0.0),
+            Point::from_xy(0.0, h_px.max(1.0)),
+            vec![
+                GradientStop::new(0.0, rgba((255, 255, 255, if hover { 164 } else { 132 }))),
+                GradientStop::new(0.28, rgba((255, 255, 255, if hover { 74 } else { 54 }))),
+                GradientStop::new(0.72, rgba((255, 255, 255, if hover { 54 } else { 38 }))),
+                GradientStop::new(1.0, rgba((255, 255, 255, if hover { 128 } else { 96 }))),
+            ],
+            SpreadMode::Pad,
+            Transform::identity(),
+        ) {
+            rp.shader = grad;
+        } else {
+            rp.set_color(rgba((255, 255, 255, if hover { 96 } else { 68 })));
+        }
+        pm.stroke_path(
+            &rim,
+            &rp,
+            &Stroke {
+                width: w_px,
+                ..Default::default()
+            },
+            Transform::identity(),
+            None,
+        );
+    }
+}
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_TAB: usize = 1;
@@ -1600,7 +1799,7 @@ impl IslandOverlay {
             return;
         };
         // `gfx::shadow` receives straight RGBA and swaps R <-> B internally.
-        if let Some((sh, sx, sy)) = gfx::shadow(&path, 12.0 * s, (0, 0, 0, 0x94)) {
+        if let Some((sh, sx, sy)) = gfx::shadow(&path, 14.0 * s, (0, 0, 0, 0xA8)) {
             self.shadow_cache = Some((key, sh, sx.round() as i32, (sy + 6.0 * s).round() as i32));
         }
     }
@@ -1654,7 +1853,7 @@ impl IslandOverlay {
                 rgba4(vt::COLOR_INK_LIGHT_SECONDARY),
                 rgba4(COLOR_GRIP_PILL),
                 rgba4(COLOR_TAB_STRIP_BG),
-                None,
+                Some(rgba4(COLOR_TAB_STRIP_RIM)),
                 rgba4(vt::COLOR_POWER_DIVIDER),
                 rgba4(COLOR_ISLAND_FOCUS_RING),
             ),
@@ -1725,7 +1924,7 @@ impl IslandOverlay {
                     } else {
                         date_ink
                     };
-                    (bg, None, ink)
+                    (bg, Some(rgba4(COLOR_COLLAPSE_BTN_RIM)), ink)
                 }
                 IslandVisualMode::HighContrastDark => {
                     if self.hover_collapse_btn || self.hover_header {
@@ -1777,7 +1976,12 @@ impl IslandOverlay {
                 let (fill_col, bd_col, bd_w, ink) = match mode {
                     IslandVisualMode::Win11Dark => {
                         if is_active {
-                            (Some(rgba4(COLOR_TAB_ACTIVE_FILL)), None, 0.0, rgba4(COLOR_TAB_ACTIVE_INK))
+                            (
+                                Some(rgba4(COLOR_TAB_ACTIVE_FILL)),
+                                Some(rgba4(COLOR_TAB_ACTIVE_RIM)),
+                                1.0,
+                                rgba4(COLOR_TAB_ACTIVE_INK),
+                            )
                         } else if is_hover {
                             // Authoritative hover ink for inactive tab: #F5F5F7FF (8.26:1).
                             (Some(rgba4(COLOR_TAB_HOVER_FILL)), None, 0.0, rgba4(vt::COLOR_INK_LIGHT_PRIMARY))
@@ -1787,7 +1991,12 @@ impl IslandOverlay {
                     }
                     IslandVisualMode::Win10Fallback => {
                         if is_active {
-                            (Some(rgba4(COLOR_TAB_ACTIVE_FILL)), None, 0.0, rgba4(COLOR_TAB_ACTIVE_INK))
+                            (
+                                Some(rgba4(COLOR_TAB_ACTIVE_FILL)),
+                                Some(rgba4(COLOR_TAB_ACTIVE_RIM)),
+                                1.0,
+                                rgba4(COLOR_TAB_ACTIVE_INK),
+                            )
                         } else if is_hover {
                             (Some(rgba4(COLOR_TAB_HOVER_FILL)), None, 0.0, rgba4(vt::COLOR_INK_LIGHT_PRIMARY))
                         } else {
@@ -2059,91 +2268,143 @@ impl IslandOverlay {
         clear.anti_alias = true;
         pm.fill_path(&path, &clear, FillRule::Winding, Transform::identity(), None);
 
-        let (fill_rgba, rim_rgba, rim_w_px) = match self.mode {
-            IslandVisualMode::Win11Dark => (
-                vt::COLOR_ISLAND_FILL_DARK,
-                COLOR_RIM_TRANSPARENT,
-                vt::hairline_px(s),
-            ),
-            IslandVisualMode::Win10Fallback => (
-                vt::COLOR_WIN10_FALLBACK_DARK,
-                vt::COLOR_WIN10_HAIRLINE_DARK,
-                vt::hairline_px(s),
-            ),
-            IslandVisualMode::HighContrastDark => (
-                vt::COLOR_HC_DARK_BG,
-                vt::COLOR_HC_DARK_BORDER,
-                (vt::HC_BORDER_WIDTH_DIP * s).max(1.0),
-            ),
-            IslandVisualMode::HighContrastLight => (
-                vt::COLOR_HC_LIGHT_BG,
-                vt::COLOR_HC_LIGHT_BORDER,
-                (vt::HC_BORDER_WIDTH_DIP * s).max(1.0),
-            ),
-        };
-        let mut fill_paint = Paint::default();
-        fill_paint.set_color(rgba(rgba4(fill_rgba)));
-        fill_paint.anti_alias = true;
-        pm.fill_path(&path, &fill_paint, FillRule::Winding, Transform::identity(), None);
+        if self.mode.is_high_contrast() {
+            let (fill_rgba, rim_rgba, rim_w_px) = match self.mode {
+                IslandVisualMode::HighContrastDark => (
+                    vt::COLOR_HC_DARK_BG,
+                    vt::COLOR_HC_DARK_BORDER,
+                    (vt::HC_BORDER_WIDTH_DIP * s).max(1.0),
+                ),
+                _ => (
+                    vt::COLOR_HC_LIGHT_BG,
+                    vt::COLOR_HC_LIGHT_BORDER,
+                    (vt::HC_BORDER_WIDTH_DIP * s).max(1.0),
+                ),
+            };
+            let mut fill_paint = Paint::default();
+            fill_paint.set_color(rgba(rgba4(fill_rgba)));
+            fill_paint.anti_alias = true;
+            pm.fill_path(&path, &fill_paint, FillRule::Winding, Transform::identity(), None);
 
-        // 3. Cached content (clipped to animated path during motion; direct blit_over when steady).
-        if collapsed_alpha > 0.005 {
-            if let Some(cp) = self.collapsed_clock_cache.as_ref() {
-                let cx = ((self.layout.anchor_cx_local_dip * s) - cp.width() as f32 * 0.5).round()
-                    as i32;
-                let pp = PixmapPaint {
-                    opacity: collapsed_alpha,
-                    ..Default::default()
-                };
-                pm.draw_pixmap(cx, 0, cp.as_ref(), &pp, Transform::identity(), None);
-            }
-        }
-        if content_alpha > 0.005 {
-            if let Some(content) = self.content_cache.as_ref() {
-                if is_steady || (e >= 0.999 && content_alpha >= 0.999) {
-                    gfx::blit_over(&mut pm.as_mut(), content, 0, 0);
-                } else {
-                    let mut mask = self
-                        .clip_mask
-                        .take()
-                        .filter(|m| m.width() == pw && m.height() == ph)
-                        .or_else(|| Mask::new(pw, ph));
-                    if let Some(m) = mask.as_mut() {
-                        m.clear();
-                        m.fill_path(&path, FillRule::Winding, true, Transform::identity());
-                    }
+            // 3. Cached content (clipped to animated path during motion; direct blit_over when steady).
+            if collapsed_alpha > 0.005 {
+                if let Some(cp) = self.collapsed_clock_cache.as_ref() {
+                    let cx = ((self.layout.anchor_cx_local_dip * s) - cp.width() as f32 * 0.5)
+                        .round() as i32;
                     let pp = PixmapPaint {
-                        opacity: content_alpha,
+                        opacity: collapsed_alpha,
                         ..Default::default()
                     };
-                    pm.draw_pixmap(0, 0, content.as_ref(), &pp, Transform::identity(), mask.as_ref());
-                    self.clip_mask = mask;
+                    pm.draw_pixmap(cx, 0, cp.as_ref(), &pp, Transform::identity(), None);
                 }
             }
-        }
+            if content_alpha > 0.005 {
+                if let Some(content) = self.content_cache.as_ref() {
+                    if is_steady || (e >= 0.999 && content_alpha >= 0.999) {
+                        gfx::blit_over(&mut pm.as_mut(), content, 0, 0);
+                    } else {
+                        let mut mask = self
+                            .clip_mask
+                            .take()
+                            .filter(|m| m.width() == pw && m.height() == ph)
+                            .or_else(|| Mask::new(pw, ph));
+                        if let Some(m) = mask.as_mut() {
+                            m.clear();
+                            m.fill_path(&path, FillRule::Winding, true, Transform::identity());
+                        }
+                        let pp = PixmapPaint {
+                            opacity: content_alpha,
+                            ..Default::default()
+                        };
+                        pm.draw_pixmap(0, 0, content.as_ref(), &pp, Transform::identity(), mask.as_ref());
+                        self.clip_mask = mask;
+                    }
+                }
+            }
 
-        // 4. Open rim hairline (steps 3–9 only, omitting top edge y = 0).
-        if let Some(rim) = island_layout::build_notch_rim_inset_path(
-            x0_local * s,
-            0.0,
-            frame.body_w * s,
-            frame.h * s,
-            frame.r * s,
-            frame.s * s,
-            rim_w_px * 0.5,
-        ) {
-            let mut rp = Paint::default();
-            rp.set_color(rgba(rgba4(rim_rgba)));
-            rp.anti_alias = true;
-            pm.stroke_path(
-                &rim,
-                &rp,
-                &Stroke {
-                    width: rim_w_px,
-                    ..Default::default()
-                },
-                Transform::identity(),
-                None,
+            // 4. High Contrast rim hairline (steps 3–9 only, omitting top edge y = 0).
+            if let Some(rim) = island_layout::build_notch_rim_inset_path(
+                x0_local * s,
+                0.0,
+                frame.body_w * s,
+                frame.h * s,
+                frame.r * s,
+                frame.s * s,
+                rim_w_px * 0.5,
+            ) {
+                let mut rp = Paint::default();
+                rp.set_color(rgba(rgba4(rim_rgba)));
+                rp.anti_alias = true;
+                pm.stroke_path(
+                    &rim,
+                    &rp,
+                    &Stroke {
+                        width: rim_w_px,
+                        ..Default::default()
+                    },
+                    Transform::identity(),
+                    None,
+                );
+            }
+        } else {
+            paint_glossy_doff_fill(
+                &mut pm,
+                &path,
+                x0_local * s,
+                frame.outer_w * s,
+                frame.h * s,
+                s,
+                self.hover_header,
+                0.0,
+                false,
+            );
+
+            // 3. Cached content (clipped to animated path during motion; direct blit_over when steady).
+            if collapsed_alpha > 0.005 {
+                if let Some(cp) = self.collapsed_clock_cache.as_ref() {
+                    let cx = ((self.layout.anchor_cx_local_dip * s) - cp.width() as f32 * 0.5)
+                        .round() as i32;
+                    let pp = PixmapPaint {
+                        opacity: collapsed_alpha,
+                        ..Default::default()
+                    };
+                    pm.draw_pixmap(cx, 0, cp.as_ref(), &pp, Transform::identity(), None);
+                }
+            }
+            if content_alpha > 0.005 {
+                if let Some(content) = self.content_cache.as_ref() {
+                    if is_steady || (e >= 0.999 && content_alpha >= 0.999) {
+                        gfx::blit_over(&mut pm.as_mut(), content, 0, 0);
+                    } else {
+                        let mut mask = self
+                            .clip_mask
+                            .take()
+                            .filter(|m| m.width() == pw && m.height() == ph)
+                            .or_else(|| Mask::new(pw, ph));
+                        if let Some(m) = mask.as_mut() {
+                            m.clear();
+                            m.fill_path(&path, FillRule::Winding, true, Transform::identity());
+                        }
+                        let pp = PixmapPaint {
+                            opacity: content_alpha,
+                            ..Default::default()
+                        };
+                        pm.draw_pixmap(0, 0, content.as_ref(), &pp, Transform::identity(), mask.as_ref());
+                        self.clip_mask = mask;
+                    }
+                }
+            }
+
+            // 4. Glossy Doff dual-tone glass rim (inner dark bevel + outer specular gradient).
+            paint_glossy_doff_rim(
+                &mut pm,
+                x0_local * s,
+                frame.body_w * s,
+                frame.h * s,
+                frame.r * s,
+                frame.s * s,
+                vt::hairline_px(s),
+                self.hover_header,
             );
         }
 

@@ -59,8 +59,11 @@ const MAX_TITLE_CHARS: usize = 48;
 
 /// Sub-shell rim tokens not listed in the 78 `visual_tokens.rs` `pub const` delta
 /// (tagged with their `dsg4_sa1-design-tokens.json` `v3.0.0` paths).
+#[allow(dead_code)]
 const COLOR_ISLAND_RIM_TRANSPARENT: [u8; 4] = [0xFF, 0xFF, 0xFF, 0x24]; // component.dynamic_island.rim_transparent_rgba8
+#[allow(dead_code)]
 const COLOR_ISLAND_RIM_SOLID_DARK: [u8; 4] = [0xFF, 0xFF, 0xFF, 0x26]; // component.dynamic_island.rim_solid_dark_rgba8
+#[allow(dead_code)]
 const COLOR_ISLAND_RIM_HOVER: [u8; 4] = [0xFF, 0xFF, 0xFF, 0x38]; // component.dynamic_island.rim_hover_rgba8
 const ISLAND_TIME_PX: f32 = 12.5; // semantic.typography.island_clock_time.size_dip
 const ISLAND_DATE_PX: f32 = 12.0; // semantic.typography.island_clock_date.size_dip
@@ -365,6 +368,7 @@ pub(crate) fn split_clock_text(clock: &str) -> (&str, Option<&str>) {
     }
 }
 
+#[allow(dead_code)]
 fn lerp_rgba(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
     let t = t.clamp(0.0, 1.0);
     let mix = |u: u8, v: u8| {
@@ -1878,83 +1882,83 @@ impl MenuBar {
                 .find(|(_, s)| s.item == Item::Island)
             {
                 let is_hover = self.hover == Some(idx);
-                let (fill_rgba, rim_rgba, rim_w_px) = match mode {
-                    IslandVisualMode::HighContrastDark => (
-                        vt::COLOR_HC_DARK_BG,
-                        if is_hover { vt::COLOR_HC_DARK_FOCUS } else { vt::COLOR_HC_DARK_BORDER },
-                        (vt::HC_BORDER_WIDTH_DIP * dpi).max(1.0),
-                    ),
-                    IslandVisualMode::HighContrastLight => (
-                        vt::COLOR_HC_LIGHT_BG,
-                        if is_hover { vt::COLOR_HC_LIGHT_FOCUS } else { vt::COLOR_HC_LIGHT_BORDER },
-                        (vt::HC_BORDER_WIDTH_DIP * dpi).max(1.0),
-                    ),
-                    IslandVisualMode::Win10Fallback => (
-                        vt::COLOR_WIN10_FALLBACK_DARK,
-                        vt::COLOR_WIN10_HAIRLINE_DARK,
-                        vt::hairline_px(dpi),
-                    ),
-                    IslandVisualMode::Win11Dark => {
-                        let solid_fill = if self.solid_dark {
-                            vt::COLOR_ISLAND_FILL_SOLID_DARK
-                        } else {
-                            vt::COLOR_ISLAND_FILL_SOLID_LIGHT
-                        };
-                        let solid_rim = if self.solid_dark {
-                            COLOR_ISLAND_RIM_SOLID_DARK
-                        } else {
-                            COLOR_ISLAND_RIM_TRANSPARENT
-                        };
-                        let fill = if self.solid_mix > 0.0 {
-                            lerp_rgba(vt::COLOR_ISLAND_FILL_DARK, solid_fill, self.solid_mix)
-                        } else {
-                            vt::COLOR_ISLAND_FILL_DARK
-                        };
-                        let rim = if is_hover {
-                            COLOR_ISLAND_RIM_HOVER
-                        } else if self.solid_mix > 0.0 {
-                            lerp_rgba(COLOR_ISLAND_RIM_TRANSPARENT, solid_rim, self.solid_mix)
-                        } else {
-                            COLOR_ISLAND_RIM_TRANSPARENT
-                        };
-                        (fill, rim, vt::hairline_px(dpi))
-                    }
-                };
+                let x0_px = slot.x as f32 * dpi;
+                let outer_w_px = slot.w as f32 * dpi;
                 let sh_px = island_layout::SHOULDER_DIP * dpi;
-                let bw_px = (slot.w as f32 * dpi - 2.0 * sh_px).max(1.0);
+                let bw_px = (outer_w_px - 2.0 * sh_px).max(1.0);
                 let h_px = H as f32 * dpi;
                 let r_px = island_layout::COLLAPSED_R_DIP * dpi;
-                if let Some(path) =
-                    island_layout::build_notch_path(slot.x as f32 * dpi, 0.0, bw_px, h_px, r_px, sh_px)
-                {
-                    let mut fp = Paint::default();
-                    fp.set_color(bgra(fill_rgba, fill_rgba[3]));
-                    fp.anti_alias = true;
-                    fp.blend_mode = if self.solid_mix == 0.0 {
-                        BlendMode::Source
-                    } else {
-                        BlendMode::SourceOver
+                if mode.is_high_contrast() {
+                    let (fill_rgba, rim_rgba, rim_w_px) = match mode {
+                        IslandVisualMode::HighContrastDark => (
+                            vt::COLOR_HC_DARK_BG,
+                            if is_hover { vt::COLOR_HC_DARK_FOCUS } else { vt::COLOR_HC_DARK_BORDER },
+                            (vt::HC_BORDER_WIDTH_DIP * dpi).max(1.0),
+                        ),
+                        _ => (
+                            vt::COLOR_HC_LIGHT_BG,
+                            if is_hover { vt::COLOR_HC_LIGHT_FOCUS } else { vt::COLOR_HC_LIGHT_BORDER },
+                            (vt::HC_BORDER_WIDTH_DIP * dpi).max(1.0),
+                        ),
                     };
-                    pm.fill_path(&path, &fp, FillRule::Winding, Transform::identity(), None);
-                }
-                if let Some(rim) = island_layout::build_notch_rim_inset_path(
-                    slot.x as f32 * dpi,
-                    0.0,
-                    bw_px,
-                    h_px,
-                    r_px,
-                    sh_px,
-                    rim_w_px * 0.5,
-                ) {
-                    let mut rp = Paint::default();
-                    rp.set_color(bgra(rim_rgba, rim_rgba[3]));
-                    rp.anti_alias = true;
-                    pm.stroke_path(
-                        &rim,
-                        &rp,
-                        &Stroke { width: rim_w_px, ..Default::default() },
-                        Transform::identity(),
-                        None,
+                    if let Some(path) =
+                        island_layout::build_notch_path(x0_px, 0.0, bw_px, h_px, r_px, sh_px)
+                    {
+                        let mut fp = Paint::default();
+                        fp.set_color(bgra(fill_rgba, fill_rgba[3]));
+                        fp.anti_alias = true;
+                        fp.blend_mode = if self.solid_mix == 0.0 {
+                            BlendMode::Source
+                        } else {
+                            BlendMode::SourceOver
+                        };
+                        pm.fill_path(&path, &fp, FillRule::Winding, Transform::identity(), None);
+                    }
+                    if let Some(rim) = island_layout::build_notch_rim_inset_path(
+                        x0_px,
+                        0.0,
+                        bw_px,
+                        h_px,
+                        r_px,
+                        sh_px,
+                        rim_w_px * 0.5,
+                    ) {
+                        let mut rp = Paint::default();
+                        rp.set_color(bgra(rim_rgba, rim_rgba[3]));
+                        rp.anti_alias = true;
+                        pm.stroke_path(
+                            &rim,
+                            &rp,
+                            &Stroke { width: rim_w_px, ..Default::default() },
+                            Transform::identity(),
+                            None,
+                        );
+                    }
+                } else {
+                    if let Some(path) =
+                        island_layout::build_notch_path(x0_px, 0.0, bw_px, h_px, r_px, sh_px)
+                    {
+                        crate::island::paint_glossy_doff_fill(
+                            &mut pm,
+                            &path,
+                            x0_px,
+                            outer_w_px,
+                            h_px,
+                            dpi,
+                            is_hover,
+                            self.solid_mix,
+                            self.solid_mix == 0.0,
+                        );
+                    }
+                    crate::island::paint_glossy_doff_rim(
+                        &mut pm,
+                        x0_px,
+                        bw_px,
+                        h_px,
+                        r_px,
+                        sh_px,
+                        vt::hairline_px(dpi),
+                        is_hover,
                     );
                 }
                 draw_collapsed_clock_and_dots(
