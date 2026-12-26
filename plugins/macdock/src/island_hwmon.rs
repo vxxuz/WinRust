@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use windows::core::{s, w, BSTR, HSTRING, PCWSTR, VARIANT};
-use windows::Win32::Foundation::{FreeLibrary, FILETIME, HMODULE};
+use windows::Win32::Foundation::{CloseHandle, FreeLibrary, FILETIME, HMODULE};
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
 use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives};
 use windows::Win32::System::Com::{
@@ -25,6 +25,10 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::LibraryLoader::{
     GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+};
+use windows::Win32::System::Memory::{
+    MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, VirtualQuery, FILE_MAP_READ,
+    MEMORY_BASIC_INFORMATION,
 };
 use windows::Win32::System::Performance::{
     PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
@@ -57,7 +61,41 @@ use crate::winrust_adapter::spawn_guarded;
 
 const DRIVE_FIXED: u32 = 3;
 const NVIDIA_VENDOR_ID: u32 = 0x10DE;
+const MICROSOFT_VENDOR_ID: u32 = 0x1414;
+const DXGI_ADAPTER_FLAG_SOFTWARE: u32 = 2;
 const NVML_TEMPERATURE_GPU: u32 = 0;
+const KMTQAITYPE_ADAPTERPERFDATA: u32 = 62;
+const HWINFO_SM2_SIGNATURE: u32 = 0x5369_5748; // "HWiS"
+const HWINFO_SENSOR_TYPE_TEMP: u32 = 1;
+
+#[link(name = "gdi32")]
+extern "system" {
+    fn D3DKMTOpenAdapterFromLuid(p: *mut D3dkmtOpenFromLuid) -> i32;
+    fn D3DKMTQueryAdapterInfo(p: *mut D3dkmtQueryAdapterInfo) -> i32;
+    fn D3DKMTCloseAdapter(p: *mut u32) -> i32;
+}
+
+#[repr(C)]
+struct D3dkmtOpenFromLuid {
+    low: u32,
+    high: i32,
+    handle: u32,
+}
+
+#[repr(C)]
+struct D3dkmtQueryAdapterInfo {
+    handle: u32,
+    ty: u32,
+    data: *mut c_void,
+    size: u32,
+}
+
+#[derive(Clone, Copy)]
+struct GpuAdapter {
+    vendor_id: u32,
+    luid_high: u32,
+    luid_low: u32,
+}
 
 type PdhQuery = isize;
 type PdhCounter = isize;
@@ -222,13 +260,15 @@ fn publish(shared: &Mutex<HwMonSnapshot>, snap: HwMonSnapshot) {
 
 struct Sampler {
     pdh: Option<Pdh>,
-    nvidia_luids: Vec<(u32, u32)>,
+    gpu_adapters: Vec<GpuAdapter>,
     nvml: Option<Nvml>,
     nvml_failed: bool,
     next_nvml: Option<Instant>,
     wmi_attempted: bool,
     wmi_timed_out: bool,
     wmi: Option<IWbemServices>,
+    ext_wmi_next_try: Option<Instant>,
+    ext_wmi: Option<IWbemServices>,
     prev_sys: Option<(u64, u64)>,
     last_cpu_temp: Option<f32>,
     last_gpu_temp: Option<f32>,
@@ -240,13 +280,15 @@ impl Sampler {
     fn new() -> Self {
         Self {
             pdh: Pdh::open(),
-            nvidia_luids: enumerate_nvidia_luids(),
+            gpu_adapters: enumerate_gpu_adapters(),
             nvml: None,
             nvml_failed: false,
             next_nvml: None,
             wmi_attempted: false,
             wmi_timed_out: false,
             wmi: None,
+            ext_wmi_next_try: None,
+            ext_wmi: None,
             prev_sys: None,
             last_cpu_temp: None,
             last_gpu_temp: None,
@@ -317,19 +359,56 @@ impl Sampler {
         self.wmi_attempted = false;
         self.wmi_timed_out = false;
         self.wmi = None;
+        self.ext_wmi_next_try = None;
+        self.ext_wmi = None;
+    }
+
+    fn read_ext_monitor_temps(&mut self) -> (Option<f32>, Option<f32>) {
+        // 1. HWiNFO64 shared memory (read-only user-mode memory map, < 0.1 ms).
+        let (hw_cpu, hw_gpu) = read_hwinfo_temps();
+        if hw_cpu.is_some() || hw_gpu.is_some() {
+            return (hw_cpu, hw_gpu);
+        }
+        // 2. LibreHardwareMonitor / OpenHardwareMonitor WMI (re-probe every 15 s if absent).
+        if self.ext_wmi.is_none() {
+            let now = Instant::now();
+            if self.ext_wmi_next_try.is_none_or(|t| now >= t) {
+                self.ext_wmi_next_try = Some(now + Duration::from_secs(15));
+                self.ext_wmi = connect_wmi_namespace("root\\LibreHardwareMonitor")
+                    .or_else(|| connect_wmi_namespace("root\\OpenHardwareMonitor"));
+            }
+        }
+        if let Some(svc) = self.ext_wmi.as_ref() {
+            let (lhm_cpu, lhm_gpu, ok) = read_lhm_wmi_temps(svc);
+            if !ok {
+                self.ext_wmi = None;
+            }
+            if lhm_cpu.is_some() || lhm_gpu.is_some() {
+                return (lhm_cpu, lhm_gpu);
+            }
+        }
+        (None, None)
     }
 
     fn read_cpu_temp(&mut self) -> Option<f32> {
+        // 1. User-mode hardware monitor telemetry (HWiNFO / LibreHardwareMonitor / OpenHardwareMonitor).
+        let (ext_cpu, _) = self.read_ext_monitor_temps();
+        if ext_cpu.is_some() {
+            self.wmi_timed_out = false;
+            return ext_cpu;
+        }
+        // 2. Windows PDH Thermal Zone counters.
         if let Some(pdh) = self.pdh.as_ref() {
             if let Some(t) = pdh.cpu_temp_c() {
                 self.wmi_timed_out = false;
                 return Some(t);
             }
         }
+        // 3. Windows ACPI thermal zones via WMI (`root\wmi`).
         if !self.wmi_attempted {
             self.wmi_attempted = true;
             let t0 = Instant::now();
-            self.wmi = connect_wmi_root_wmi();
+            self.wmi = connect_wmi_namespace("root\\wmi");
             if self.wmi.is_none() && t0.elapsed() >= Duration::from_millis(ISLAND_TIMEOUT_WMI_MS as u64) {
                 self.wmi_timed_out = true;
                 return None;
@@ -349,17 +428,45 @@ impl Sampler {
     }
 
     fn read_gpu_temp(&mut self, gpu_instances: &[(String, f64)]) -> Option<f32> {
-        if self.nvidia_luids.is_empty() || self.nvml_failed {
+        let multi_gpu = self.gpu_adapters.len() > 1;
+        // 1. Official Windows WDDM D3DKMT_ADAPTER_PERFDATA (works for AMD Radeon, Intel, and NVIDIA).
+        let mut best_d3d: Option<f32> = None;
+        for &ad in &self.gpu_adapters {
+            // Optimus laptop sleep guard: skip idle discrete NVIDIA adapter on multi-GPU systems.
+            if multi_gpu
+                && ad.vendor_id == NVIDIA_VENDOR_ID
+                && !luid_busy(gpu_instances, (ad.luid_high, ad.luid_low))
+            {
+                continue;
+            }
+            if let Some(t) = d3dkmt_gpu_temp_c(ad.luid_low, ad.luid_high as i32) {
+                best_d3d = Some(best_d3d.map_or(t, |cur| cur.max(t)));
+            }
+        }
+        if best_d3d.is_some() {
+            return best_d3d;
+        }
+
+        // 2. Fallback: HWiNFO / LibreHardwareMonitor GPU sensor if running.
+        let (_, ext_gpu) = self.read_ext_monitor_temps();
+        if ext_gpu.is_some() {
+            return ext_gpu;
+        }
+
+        // 3. Fallback: NVML for NVIDIA adapters when D3DKMT doesn't report temperature.
+        let has_nvidia = self.gpu_adapters.iter().any(|a| a.vendor_id == NVIDIA_VENDOR_ID);
+        if !has_nvidia || self.nvml_failed {
             return None;
         }
         if self.next_nvml.is_some_and(|until| Instant::now() < until) {
             return None;
         }
-        // Optimus guard: load/query NVML only while a matching full-LUID NVIDIA adapter is busy.
-        let awake = self
-            .nvidia_luids
-            .iter()
-            .any(|&luid| luid_busy(gpu_instances, luid));
+        let awake = !multi_gpu
+            || self
+                .gpu_adapters
+                .iter()
+                .filter(|a| a.vendor_id == NVIDIA_VENDOR_ID)
+                .any(|a| luid_busy(gpu_instances, (a.luid_high, a.luid_low)));
         if !awake {
             return None;
         }
@@ -431,22 +538,63 @@ fn read_drives() -> Vec<DriveInfo> {
     drives
 }
 
-fn enumerate_nvidia_luids() -> Vec<(u32, u32)> {
-    let mut luids = Vec::new();
+fn enumerate_gpu_adapters() -> Vec<GpuAdapter> {
+    let mut adapters = Vec::new();
     // SAFETY: `CreateDXGIFactory1` creates a user-mode DXGI factory on the worker thread.
     let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
-        return luids;
+        return adapters;
     };
     for idx in 0..8u32 {
         // SAFETY: `EnumAdapters1` / `GetDesc1` return `Err` past the last adapter.
         let desc = unsafe { factory.EnumAdapters1(idx).ok().and_then(|a| a.GetDesc1().ok()) };
         if let Some(d) = desc {
-            if d.VendorId == NVIDIA_VENDOR_ID {
-                luids.push((d.AdapterLuid.HighPart as u32, d.AdapterLuid.LowPart));
+            if (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0 || d.VendorId == MICROSOFT_VENDOR_ID {
+                continue;
             }
+            adapters.push(GpuAdapter {
+                vendor_id: d.VendorId,
+                luid_high: d.AdapterLuid.HighPart as u32,
+                luid_low: d.AdapterLuid.LowPart,
+            });
         }
     }
-    luids
+    adapters
+}
+
+/// Queries GPU temperature (°C) via Windows WDDM `D3DKMT_ADAPTER_PERFDATA` (works for AMD, Intel, NVIDIA).
+fn d3dkmt_gpu_temp_c(luid_low: u32, luid_high: i32) -> Option<f32> {
+    let mut open = D3dkmtOpenFromLuid {
+        low: luid_low,
+        high: luid_high,
+        handle: 0,
+    };
+    // SAFETY: Valid `D3DKMT_OPENADAPTERFROMLUID` struct passed to `gdi32.dll`.
+    if unsafe { D3DKMTOpenAdapterFromLuid(&mut open) } != 0 || open.handle == 0 {
+        return None;
+    }
+    // `D3DKMT_ADAPTER_PERFDATA`: PhysicalAdapterIndex(u32)+pad(4), 5×u64, FanRPM(u32), Power(u32), Temperature(u32 in 0.1°C), PowerStateOverride(u8)
+    let mut perf = [0u8; 64];
+    let mut q = D3dkmtQueryAdapterInfo {
+        handle: open.handle,
+        ty: KMTQAITYPE_ADAPTERPERFDATA,
+        data: perf.as_mut_ptr() as *mut c_void,
+        size: perf.len() as u32,
+    };
+    // SAFETY: `open.handle` is a live adapter handle and `perf` is 64 bytes matching `D3DKMT_ADAPTER_PERFDATA`.
+    let ok = unsafe { D3DKMTQueryAdapterInfo(&mut q) } == 0;
+    let mut h = open.handle;
+    // SAFETY: Closes the handle opened above.
+    unsafe {
+        let _ = D3DKMTCloseAdapter(&mut h);
+    }
+    if !ok {
+        return None;
+    }
+    let tenths = u32::from_le_bytes([perf[56], perf[57], perf[58], perf[59]]);
+    if tenths == 0 || tenths >= 1500 {
+        return None;
+    }
+    sanitize_temp_c(tenths as f32 / 10.0)
 }
 
 struct Pdh {
@@ -551,13 +699,13 @@ impl Drop for Pdh {
     }
 }
 
-fn connect_wmi_root_wmi() -> Option<IWbemServices> {
+fn connect_wmi_namespace(ns: &str) -> Option<IWbemServices> {
     // SAFETY: Worker thread initialized COM MTA with `WBEM_FLAG_CONNECT_USE_MAX_WAIT` (`0x80`).
     unsafe {
         let loc: IWbemLocator = CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER).ok()?;
         let svc = loc
             .ConnectServer(
-                &BSTR::from("root\\wmi"),
+                &BSTR::from(ns),
                 &BSTR::new(),
                 &BSTR::new(),
                 &BSTR::new(),
@@ -577,6 +725,187 @@ fn connect_wmi_root_wmi() -> Option<IWbemServices> {
             EOAC_NONE,
         );
         Some(svc)
+    }
+}
+
+fn cstr_from_bytes(buf: &[u8]) -> String {
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    String::from_utf8_lossy(&buf[..end]).trim().to_string()
+}
+
+fn cpu_temp_priority(name_lower: &str) -> u8 {
+    if name_lower.contains("tctl/tdie")
+        || name_lower.contains("cpu (tctl")
+        || name_lower.contains("cpu package")
+        || name_lower == "package"
+        || name_lower.contains("core max")
+    {
+        3
+    } else if name_lower.contains("tdie")
+        || name_lower.contains("tctl")
+        || name_lower.contains("ccd")
+        || name_lower.contains("core average")
+        || (name_lower.contains("cpu") && !name_lower.contains("gpu"))
+    {
+        2
+    } else if name_lower.contains("core") && !name_lower.contains("gpu") {
+        1
+    } else {
+        0
+    }
+}
+
+/// Reads CPU & GPU temperatures from HWiNFO64 Shared Memory (`Global\HWiNFO_SENS_SM2`) if running.
+fn read_hwinfo_temps() -> (Option<f32>, Option<f32>) {
+    // SAFETY: Read-only shared memory map verified with `VirtualQuery` before reading any bytes.
+    unsafe {
+        let Ok(handle) = OpenFileMappingW(FILE_MAP_READ.0, false, w!("Global\\HWiNFO_SENS_SM2"))
+        else {
+            return (None, None);
+        };
+        let view = MapViewOfFile(handle, FILE_MAP_READ, 0, 0, 0);
+        if view.Value.is_null() {
+            let _ = CloseHandle(handle);
+            return (None, None);
+        }
+        let mut mbi = MEMORY_BASIC_INFORMATION::default();
+        let region_size = if VirtualQuery(
+            Some(view.Value),
+            &mut mbi,
+            std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+        ) != 0
+        {
+            mbi.RegionSize
+        } else {
+            0
+        };
+        let mut cpu_best: Option<(u8, f32)> = None;
+        let mut gpu_best: Option<(u8, f32)> = None;
+        if region_size >= 44 {
+            let base = view.Value as *const u8;
+            let rd_u32 = |off: usize| -> u32 {
+                let mut b = [0u8; 4];
+                std::ptr::copy_nonoverlapping(base.add(off), b.as_mut_ptr(), 4);
+                u32::from_le_bytes(b)
+            };
+            let sig = rd_u32(0);
+            let read_off = rd_u32(32) as usize;
+            let read_sz = rd_u32(36) as usize;
+            let read_num = rd_u32(40) as usize;
+            if sig == HWINFO_SM2_SIGNATURE
+                && read_sz >= 292
+                && read_sz <= 4096
+                && read_num <= 4096
+                && read_off.saturating_add(read_sz.saturating_mul(read_num)) <= region_size
+            {
+                for i in 0..read_num {
+                    let elem = base.add(read_off + i * read_sz);
+                    let mut tb = [0u8; 4];
+                    std::ptr::copy_nonoverlapping(elem, tb.as_mut_ptr(), 4);
+                    if u32::from_le_bytes(tb) != HWINFO_SENSOR_TYPE_TEMP {
+                        continue;
+                    }
+                    let mut vb = [0u8; 8];
+                    std::ptr::copy_nonoverlapping(elem.add(284), vb.as_mut_ptr(), 8);
+                    let Some(temp_c) = sanitize_temp_c(f64::from_le_bytes(vb) as f32) else {
+                        continue;
+                    };
+                    let label_slice = std::slice::from_raw_parts(elem.add(12), 128);
+                    let label = cstr_from_bytes(label_slice).to_ascii_lowercase();
+                    let cp = cpu_temp_priority(&label);
+                    if cp > 0 {
+                        if cpu_best.is_none_or(|(p, t)| cp > p || (cp == p && temp_c > t)) {
+                            cpu_best = Some((cp, temp_c));
+                        }
+                    } else if label.contains("gpu") {
+                        let gp = if label.contains("core") || label == "gpu temperature" {
+                            2
+                        } else {
+                            1
+                        };
+                        if gpu_best.is_none_or(|(p, t)| gp > p || (gp == p && temp_c > t)) {
+                            gpu_best = Some((gp, temp_c));
+                        }
+                    }
+                }
+            }
+        }
+        let _ = UnmapViewOfFile(view);
+        let _ = CloseHandle(handle);
+        (cpu_best.map(|(_, t)| t), gpu_best.map(|(_, t)| t))
+    }
+}
+
+/// Reads CPU & GPU temperatures from LibreHardwareMonitor / OpenHardwareMonitor WMI namespace.
+fn read_lhm_wmi_temps(svc: &IWbemServices) -> (Option<f32>, Option<f32>, bool) {
+    // SAFETY: Standard WMI forward-only enumerator query bounded by `ISLAND_TIMEOUT_WMI_MS`.
+    unsafe {
+        let Ok(en) = svc.ExecQuery(
+            &BSTR::from("WQL"),
+            &BSTR::from("SELECT Name, Identifier, Value FROM Sensor WHERE SensorType = 'Temperature'"),
+            WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+            None,
+        ) else {
+            return (None, None, false);
+        };
+        let mut cpu_best: Option<(u8, f32)> = None;
+        let mut gpu_best: Option<(u8, f32)> = None;
+        loop {
+            let mut objs = [None];
+            let mut n = 0u32;
+            let hr = en.Next(ISLAND_TIMEOUT_WMI_MS, &mut objs, &mut n);
+            if hr.is_err() || hr.0 == WBEM_S_TIMEDOUT_HR || n == 0 {
+                break;
+            }
+            let Some(obj) = objs[0].take() else {
+                break;
+            };
+            let mut v_val = VARIANT::default();
+            if obj.Get(w!("Value"), 0, &mut v_val, None, None).is_err() {
+                continue;
+            }
+            let raw_f = {
+                let inner = v_val.as_raw().Anonymous.Anonymous;
+                match inner.vt {
+                    4 => Some(inner.Anonymous.fltVal),         // VT_R4
+                    5 => Some(inner.Anonymous.dblVal as f32),  // VT_R8
+                    3 => Some(inner.Anonymous.lVal as f32),    // VT_I4
+                    19 => Some(inner.Anonymous.ulVal as f32),  // VT_UI4
+                    _ => None,
+                }
+            };
+            let Some(temp_c) = raw_f.and_then(sanitize_temp_c) else {
+                continue;
+            };
+            let mut v_name = VARIANT::default();
+            let name = if obj.Get(w!("Name"), 0, &mut v_name, None, None).is_ok() {
+                BSTR::try_from(&v_name)
+                    .map(|b| b.to_string().to_ascii_lowercase())
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let mut v_id = VARIANT::default();
+            let ident = if obj.Get(w!("Identifier"), 0, &mut v_id, None, None).is_ok() {
+                BSTR::try_from(&v_id)
+                    .map(|b| b.to_string().to_ascii_lowercase())
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            if ident.contains("cpu") {
+                let p = cpu_temp_priority(&name).max(1);
+                if cpu_best.is_none_or(|(bp, bt)| p > bp || (p == bp && temp_c > bt)) {
+                    cpu_best = Some((p, temp_c));
+                }
+            } else if ident.contains("gpu") {
+                let p = if name.contains("core") { 2 } else { 1 };
+                if gpu_best.is_none_or(|(bp, bt)| p > bp || (p == bp && temp_c > bt)) {
+                    gpu_best = Some((p, temp_c));
+                }
+            }
+        }
+        (cpu_best.map(|(_, t)| t), gpu_best.map(|(_, t)| t), true)
     }
 }
 
