@@ -14,8 +14,7 @@ use std::time::{Duration, Instant};
 
 use tiny_skia::{
     BlendMode, FillRule, FilterQuality, GradientStop, LineCap, LineJoin, LinearGradient, Mask,
-    Paint, Path, PathBuilder, Pixmap, PixmapPaint, Point, RadialGradient, SpreadMode, Stroke,
-    Transform,
+    Paint, Path, PathBuilder, Pixmap, PixmapPaint, Point, SpreadMode, Stroke, Transform,
 };
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -788,31 +787,34 @@ fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
     (a as f32 + (b as f32 - a as f32) * t).round().clamp(0.0, 255.0) as u8
 }
 
-/// Renders the Glossy Doff (smoked satin matte + glossy wet-glass top reflection +
-/// subtle bottom refraction) body inside an already-built Dynamic Island notch `path`.
+/// Renders the sleek transparent-black Dynamic Island body inside an already-built notch `path`.
 /// Caller handles High Contrast separately; this runs for Win11Dark / Win10Fallback.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_glossy_doff_fill(
     pm: &mut Pixmap,
     path: &Path,
-    x0_px: f32,
-    outer_w_px: f32,
+    _x0_px: f32,
+    _outer_w_px: f32,
     h_px: f32,
-    dpi: f32,
+    _dpi: f32,
     hover: bool,
     solid_mix: f32,
     replace_base: bool,
 ) {
     let h = h_px.max(1.0);
-    let w = outer_w_px.max(1.0);
     let solid = solid_mix.clamp(0.0, 1.0);
 
-    // 1. Base smoked doff satin vertical gradient.
-    let a0 = lerp_u8(226, 250, solid);
-    let a1 = lerp_u8(236, 252, solid);
-    let a2 = lerp_u8(242, 254, solid);
-    let a3 = lerp_u8(238, 252, solid);
-    let top_rgb = if hover { (50, 54, 66) } else { (42, 45, 55) };
+    // Pure transparent black (smoked obsidian) — zero white glare/haze on top.
+    let base_a = if hover {
+        lerp_u8(192, 238, solid)
+    } else {
+        lerp_u8(178, 232, solid)
+    };
+    let bot_a = if hover {
+        lerp_u8(204, 244, solid)
+    } else {
+        lerp_u8(192, 238, solid)
+    };
     let mut base_paint = Paint::default();
     base_paint.anti_alias = true;
     base_paint.blend_mode = if replace_base {
@@ -824,82 +826,20 @@ pub(crate) fn paint_glossy_doff_fill(
         Point::from_xy(0.0, 0.0),
         Point::from_xy(0.0, h),
         vec![
-            GradientStop::new(0.0, rgba((top_rgb.0, top_rgb.1, top_rgb.2, a0))),
-            GradientStop::new(0.32, rgba((20, 22, 28, a1))),
-            GradientStop::new(0.76, rgba((13, 14, 19, a2))),
-            GradientStop::new(1.0, rgba((26, 29, 38, a3))),
+            GradientStop::new(0.0, rgba((0, 0, 0, base_a))),
+            GradientStop::new(1.0, rgba((4, 4, 6, bot_a))),
         ],
         SpreadMode::Pad,
         Transform::identity(),
     ) {
         base_paint.shader = grad;
     } else {
-        base_paint.set_color(rgba((18, 19, 24, a1)));
+        base_paint.set_color(rgba((0, 0, 0, base_a)));
     }
     pm.fill_path(path, &base_paint, FillRule::Winding, Transform::identity(), None);
-
-    // 2. Soft upper-center satin doff diffusion bloom (velvet frosted depth).
-    let cx = x0_px + w * 0.5;
-    let rad = (w * 0.52).max(h * 0.85);
-    if let Some(bloom) = RadialGradient::new(
-        Point::from_xy(cx, -h * 0.10),
-        Point::from_xy(cx, -h * 0.10),
-        rad,
-        vec![
-            GradientStop::new(0.0, rgba((255, 255, 255, if hover { 34 } else { 24 }))),
-            GradientStop::new(0.55, rgba((210, 222, 248, if hover { 12 } else { 8 }))),
-            GradientStop::new(1.0, rgba((255, 255, 255, 0))),
-        ],
-        SpreadMode::Pad,
-        Transform::identity(),
-    ) {
-        let mut bp = Paint::default();
-        bp.anti_alias = true;
-        bp.shader = bloom;
-        pm.fill_path(path, &bp, FillRule::Winding, Transform::identity(), None);
-    }
-
-    // 3. Crisp glossy top specular reflection band (wet-glass sheen).
-    let gloss_h = (h * 0.45).min(42.0 * dpi).max(8.0 * dpi);
-    if let Some(gloss) = LinearGradient::new(
-        Point::from_xy(0.0, 0.0),
-        Point::from_xy(0.0, gloss_h),
-        vec![
-            GradientStop::new(0.0, rgba((255, 255, 255, if hover { 84 } else { 68 }))),
-            GradientStop::new(0.22, rgba((255, 255, 255, if hover { 38 } else { 28 }))),
-            GradientStop::new(0.60, rgba((255, 255, 255, if hover { 11 } else { 7 }))),
-            GradientStop::new(1.0, rgba((255, 255, 255, 0))),
-        ],
-        SpreadMode::Pad,
-        Transform::identity(),
-    ) {
-        let mut gp = Paint::default();
-        gp.anti_alias = true;
-        gp.shader = gloss;
-        pm.fill_path(path, &gp, FillRule::Winding, Transform::identity(), None);
-    }
-
-    // 4. Subtle bottom internal glass catchlight along the lower lip.
-    let lip_h = (h * 0.22).min(22.0 * dpi).max(4.0 * dpi);
-    if let Some(lip) = LinearGradient::new(
-        Point::from_xy(0.0, (h - lip_h).max(0.0)),
-        Point::from_xy(0.0, h),
-        vec![
-            GradientStop::new(0.0, rgba((255, 255, 255, 0))),
-            GradientStop::new(0.68, rgba((195, 215, 255, if hover { 15 } else { 10 }))),
-            GradientStop::new(1.0, rgba((255, 255, 255, if hover { 30 } else { 20 }))),
-        ],
-        SpreadMode::Pad,
-        Transform::identity(),
-    ) {
-        let mut lp = Paint::default();
-        lp.anti_alias = true;
-        lp.shader = lip;
-        pm.fill_path(path, &lp, FillRule::Winding, Transform::identity(), None);
-    }
 }
 
-/// Strokes the Glossy Doff glass rim (inner dark thickness bevel + dual-tone glossy specular rim).
+/// Strokes a subtle uniform glass rim around the transparent-black Dynamic Island.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_glossy_doff_rim(
     pm: &mut Pixmap,
@@ -912,32 +852,6 @@ pub(crate) fn paint_glossy_doff_rim(
     hover: bool,
 ) {
     let w_px = rim_w_px.max(1.0);
-    // Inner dark glass bevel for thick smoked-glass depth.
-    if let Some(inner) = island_layout::build_notch_rim_inset_path(
-        x0_px,
-        0.0,
-        bw_px,
-        h_px,
-        r_px,
-        sh_px,
-        w_px * 1.55,
-    ) {
-        let mut ip = Paint::default();
-        ip.set_color(rgba((0, 0, 0, 88)));
-        ip.anti_alias = true;
-        pm.stroke_path(
-            &inner,
-            &ip,
-            &Stroke {
-                width: (w_px * 1.15).max(1.0),
-                ..Default::default()
-            },
-            Transform::identity(),
-            None,
-        );
-    }
-
-    // Outer dual-tone specular glass hairline (bright crown + soft frosted sides + bottom catchlight).
     if let Some(rim) = island_layout::build_notch_rim_inset_path(
         x0_px,
         0.0,
@@ -949,22 +863,7 @@ pub(crate) fn paint_glossy_doff_rim(
     ) {
         let mut rp = Paint::default();
         rp.anti_alias = true;
-        if let Some(grad) = LinearGradient::new(
-            Point::from_xy(0.0, 0.0),
-            Point::from_xy(0.0, h_px.max(1.0)),
-            vec![
-                GradientStop::new(0.0, rgba((255, 255, 255, if hover { 164 } else { 132 }))),
-                GradientStop::new(0.28, rgba((255, 255, 255, if hover { 74 } else { 54 }))),
-                GradientStop::new(0.72, rgba((255, 255, 255, if hover { 54 } else { 38 }))),
-                GradientStop::new(1.0, rgba((255, 255, 255, if hover { 128 } else { 96 }))),
-            ],
-            SpreadMode::Pad,
-            Transform::identity(),
-        ) {
-            rp.shader = grad;
-        } else {
-            rp.set_color(rgba((255, 255, 255, if hover { 96 } else { 68 })));
-        }
+        rp.set_color(rgba((255, 255, 255, if hover { 46 } else { 26 })));
         pm.stroke_path(
             &rim,
             &rp,
