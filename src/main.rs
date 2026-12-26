@@ -12,8 +12,7 @@ mod cli;
 mod install;
 mod selection;
 mod ui;
-mod update;
-use {cli::*, install::*, selection::*, ui::*, update::*};
+use {cli::*, install::*, selection::*, ui::*};
 use std::{
     cell::Cell,
     env, fs,
@@ -276,13 +275,6 @@ fn main() {
         let hwnd = CreateWindowExW(0, cls.as_ptr(), title.as_ptr(), style | WS_VISIBLE, wx, wy, r.right - r.left, r.bottom - r.top, null_mut(), null_mut(), hi, null());
         if let Some(ref mode) = ui_preview {
             ui::apply_ui_preview_state(hwnd, mode);
-        } else {
-            let h = hwnd as isize;
-            thread::spawn(move || {
-                if update::look_for_update().is_some() {
-                    InvalidateRect(h as HWND, null(), 0);
-                }
-            });
         }
         DwmSetWindowAttribute(hwnd, 20, &1i32 as *const i32 as *const _, 4); // dark title bar
         DwmSetWindowAttribute(hwnd, 35, &ui::HEAD as *const u32 as *const _, 4); // caption colour = the header's (Win11; ignored on Win10)

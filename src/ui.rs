@@ -135,7 +135,6 @@ pub(crate) const ID_GEAR: usize = 5;
 pub(crate) const ID_LANG: usize = 6;
 pub(crate) const ID_SHELL: usize = 7; // settings panel: replace Explorer with Arke + rs-desktop
 pub(crate) const ID_ALL: usize = 8; // "select all / none" on the custom page
-pub(crate) const ID_UPDATE: usize = 9; // "update available" link at the bottom of the step list
 const ID_BACK: usize = 10;
 const ID_EXPRESS: usize = 11;
 const ID_CUSTOM: usize = 12;
@@ -460,11 +459,6 @@ fn arke_dialog_cta_boxes(w: f32, kind: ArkeDialogKind) -> (Box4, Box4, Box4, Box
     }
 }
 
-/// "Update available: v0.6.0" at the bottom of the step list.
-pub(crate) fn update_box(_w: f32) -> Box4 {
-    [20.0, WIN_H - 78.0, SIDE_W - 12.0, WIN_H - 56.0]
-}
-
 /// The language drop-down at the right end of the header, and one item of its list.
 pub(crate) fn lang_box(_w: f32) -> Box4 {
     [X1 - 132.0, 19.0, X1, 45.0]
@@ -693,11 +687,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
         let fg = if cur { TEXT } else if done { lerp(TEXT, DIM, 0.3) } else { DIM };
         ui.text(label, [56.0, y, SIDE_W - 8.0, y + 38.0], 13.5, if cur { 600 } else { 400 }, fg, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
     }
-    if let Some(v) = update::NEWER.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-        let t = tf!("Новая версия {} ›", "New version {} ›", ja: "新しいバージョン {} ›", pt: "Nova versão {} ›", zh: "新版本 {} ›", es: "Nueva versión {} ›", de: "Neue Version {} ›", fr: "Nouvelle version {} ›", tr: "Yeni sürüm {} kapıda ›", tw: "新版本 {} ›", v);
-        ui.text(&t, update_box(w), 12.0, 600, if hot(ID_UPDATE) { TEXT } else { ACCENT }, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
-    }
-    ui.text(&update::current(), [20.0, WIN_H - 48.0, SIDE_W - 12.0, WIN_H - 24.0], 12.0, 400, DIM_AA, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+    ui.text(concat!("v", env!("CARGO_PKG_VERSION")), [20.0, WIN_H - 48.0, SIDE_W - 12.0, WIN_H - 24.0], 12.0, 400, DIM_AA, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
     ui.shape([SIDE_W, FOOT_Y, w, FOOT_Y + hair], 0.0, argb(BORDER, 255));
 
     let n = PLUGINS.len();
@@ -1283,9 +1273,6 @@ pub(crate) unsafe fn hit(hwnd: HWND, lp: isize) -> Option<usize> {
     if inside(lang_box(w)) {
         return Some(ID_LANG);
     }
-    if update::NEWER.lock().unwrap_or_else(|e| e.into_inner()).is_some() && inside(update_box(w)) {
-        return Some(ID_UPDATE);
-    }
     let n_inst = rows().any(|i| INSTALLED[i].load(Relaxed));
     match PAGE.get() {
         0 => {
@@ -1603,9 +1590,6 @@ pub(crate) unsafe fn click(hwnd: HWND, id: usize) {
             open_lang_list(hwnd);
             HOVER.set(None);
             repaint();
-        }
-        (_, ID_UPDATE) => {
-            let _ = Command::new("explorer.exe").arg(format!("{}/latest", update::BASE)).spawn();
         }
         (0, ID_EXPRESS | ID_CUSTOM | ID_SAFE) => {
             INSTALL_MODE.set(id);

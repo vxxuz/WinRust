@@ -313,7 +313,6 @@ dependencies = [
 name = "plugin-launcher"
 version = "0.8.5"
 dependencies = [
- "ed25519-dalek",
  "embed-resource",
  "minisign-verify",
  "sha2",
