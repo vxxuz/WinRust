@@ -20,6 +20,7 @@ use tiny_skia::{
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
@@ -674,18 +675,113 @@ pub enum IslandEv {
 /// delta (each tagged with its canonical `dsg4_sa1-design-tokens.json` `v3.0.0` path).
 #[allow(dead_code)]
 const COLOR_RIM_TRANSPARENT: [u8; 4] = [0xFF, 0xFF, 0xFF, 0x24]; // component.dynamic_island.rim_transparent_rgba8
+#[allow(dead_code)]
 const COLOR_GRIP_PILL: [u8; 4] = [0xFF, 0xFF, 0xFF, 0x44]; // glossy-doff grip pill
+#[allow(dead_code)]
 const COLOR_TAB_STRIP_BG: [u8; 4] = [0x00, 0x00, 0x00, 0x46]; // recessed smoked doff track
+#[allow(dead_code)]
 const COLOR_TAB_STRIP_RIM: [u8; 4] = [0xFF, 0xFF, 0xFF, 0x1A]; // subtle glossy track hairline
-const COLOR_TAB_ACTIVE_FILL: [u8; 4] = [0xFF, 0xFF, 0xFF, 0x28]; // elevated glossy active tab
-const COLOR_TAB_ACTIVE_RIM: [u8; 4] = [0xFF, 0xFF, 0xFF, 0x36]; // specular active tab rim
-const COLOR_TAB_HOVER_FILL: [u8; 4] = [0xFF, 0xFF, 0xFF, 0x1A]; // component.dynamic_island.tab_hover_fill_rgba8
+const COLOR_TAB_ACTIVE_FILL: [u8; 4] = [0xFF, 0xFF, 0xFF, 0x24]; // elevated glossy active circle
+const COLOR_TAB_ACTIVE_RIM: [u8; 4] = [0xFF, 0xFF, 0xFF, 0x34]; // specular active button rim
+const COLOR_TAB_HOVER_FILL: [u8; 4] = [0xFF, 0xFF, 0xFF, 0x18]; // subtle hover circle
 const COLOR_TAB_ACTIVE_INK: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xFF]; // component.dynamic_island.tab_active_ink_rgba8
 const COLOR_A11Y07_WHITE_69: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xB0]; // primitive.color.neutral.white_69 (A11Y-07)
 const COLOR_ISLAND_FOCUS_RING: [u8; 4] = [0x8A, 0xC4, 0xFF, 0xFF]; // component.dynamic_island.focus_ring_dark_rgba8
-const COLOR_COLLAPSE_BTN_BG: [u8; 4] = [0xFF, 0xFF, 0xFF, 0x12]; // glossy-doff collapse button idle
-const COLOR_COLLAPSE_BTN_HOVER: [u8; 4] = [0xFF, 0xFF, 0xFF, 0x26]; // glossy-doff collapse button hover
+const COLOR_COLLAPSE_BTN_BG: [u8; 4] = [0xFF, 0xFF, 0xFF, 0x10]; // glossy-doff collapse button idle
+const COLOR_COLLAPSE_BTN_HOVER: [u8; 4] = [0xFF, 0xFF, 0xFF, 0x24]; // glossy-doff collapse button hover
 const COLOR_COLLAPSE_BTN_RIM: [u8; 4] = [0xFF, 0xFF, 0xFF, 0x22]; // subtle glossy button rim
+
+/// BoringNotch wide landscape Dynamic Island shell geometry (DIP).
+pub(crate) const BORING_OUTER_W_DIP: f32 = 548.0;
+pub(crate) const BORING_OUTER_H_DIP: f32 = 188.0;
+pub(crate) const BORING_HEADER_H_DIP: f32 = 34.0;
+pub(crate) const BORING_CONTENT_W_DIP: f32 = 492.0;
+pub(crate) const BORING_CONTENT_H_DIP: f32 = 138.0;
+const BORING_PAD_X_DIP: f32 = 16.0;
+const BORING_BOTTOM_PAD_DIP: f32 = 14.0;
+const BORING_TAB_BTN_SZ: f32 = 24.0;
+const BORING_TAB_BTN_GAP: f32 = 6.0;
+
+fn compute_boring_layout(screen_w: f32, work_h: f32, anchor_cx: f32) -> ExpandedLayout {
+    let sh = island_layout::SHOULDER_DIP;
+    let margin = island_layout::SHADOW_MARGIN_DIP;
+    let edge = island_layout::SCREEN_EDGE_MARGIN_DIP;
+    let max_avail_w = (screen_w - 2.0 * edge).max(360.0);
+    let outer_w_dip = BORING_OUTER_W_DIP.min(max_avail_w);
+    let body_w_dip = (outer_w_dip - 2.0 * sh).max(320.0);
+    let outer_h_dip = BORING_OUTER_H_DIP.min((work_h - 8.0).max(160.0));
+    let content_w_dip = (body_w_dip - 2.0 * BORING_PAD_X_DIP).max(288.0);
+    let content_y_local_dip = BORING_HEADER_H_DIP + 2.0;
+    let content_h_dip = (outer_h_dip - content_y_local_dip - BORING_BOTTOM_PAD_DIP).max(110.0);
+
+    let half_w = outer_w_dip * 0.5;
+    let min_x = edge;
+    let max_x = (screen_w - edge - outer_w_dip).max(min_x);
+    let raw_x = anchor_cx - half_w;
+    let outer_x_screen_dip = raw_x.clamp(min_x, max_x);
+    let clamped = (outer_x_screen_dip - raw_x).abs() > 0.01
+        || (outer_w_dip - BORING_OUTER_W_DIP).abs() > 0.01;
+
+    let surface_x_dip = outer_x_screen_dip - margin;
+    let outer_x_local_dip = margin;
+    let surface_w_dip = outer_w_dip + 2.0 * margin;
+    let surface_h_dip = outer_h_dip + margin;
+    let content_x_local_dip = outer_x_local_dip + sh + BORING_PAD_X_DIP;
+    let anchor_cx_local_dip = (anchor_cx - surface_x_dip)
+        .clamp(outer_x_local_dip + sh + 16.0, outer_x_local_dip + outer_w_dip - sh - 16.0);
+
+    ExpandedLayout {
+        surface_x_dip,
+        outer_x_screen_dip,
+        outer_x_local_dip,
+        surface_w_dip,
+        surface_h_dip,
+        outer_w_dip,
+        body_w_dip,
+        outer_h_dip,
+        content_x_local_dip,
+        content_y_local_dip,
+        content_w_dip,
+        content_h_dip,
+        anchor_cx_local_dip,
+        clamped,
+    }
+}
+
+fn boring_tab_rect_local(layout: &ExpandedLayout, index: usize) -> (f32, f32, f32, f32) {
+    let x = layout.content_x_local_dip + index as f32 * (BORING_TAB_BTN_SZ + BORING_TAB_BTN_GAP);
+    let y = (BORING_HEADER_H_DIP - BORING_TAB_BTN_SZ) * 0.5 + 1.0;
+    (x, y, BORING_TAB_BTN_SZ, BORING_TAB_BTN_SZ)
+}
+
+fn boring_tab_index_at(layout: &ExpandedLayout, x_local: f32, y_local: f32) -> Option<usize> {
+    for i in 0..island_layout::TAB_COUNT {
+        let (tx, ty, tw, th) = boring_tab_rect_local(layout, i);
+        if x_local >= tx && x_local < tx + tw && y_local >= ty && y_local < ty + th {
+            return Some(i);
+        }
+    }
+    None
+}
+
+fn boring_collapse_btn_rect_local(layout: &ExpandedLayout) -> (f32, f32, f32, f32) {
+    let x = layout.content_x_local_dip + layout.content_w_dip - BORING_TAB_BTN_SZ;
+    let y = (BORING_HEADER_H_DIP - BORING_TAB_BTN_SZ) * 0.5 + 1.0;
+    (x, y, BORING_TAB_BTN_SZ, BORING_TAB_BTN_SZ)
+}
+
+fn read_battery() -> Option<(u8, bool)> {
+    let mut s = SYSTEM_POWER_STATUS::default();
+    if unsafe { GetSystemPowerStatus(&mut s) }.is_ok()
+        && s.BatteryLifePercent <= 100
+        && (s.BatteryFlag & 128) == 0
+    {
+        let charging = s.ACLineStatus == 1 || (s.BatteryFlag & 8) != 0;
+        Some((s.BatteryLifePercent, charging))
+    } else {
+        None
+    }
+}
 
 fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
     let t = t.clamp(0.0, 1.0);
@@ -948,7 +1044,7 @@ pub(crate) fn on_session_ending() {
 
 fn tab_meta(tab: IslandTabId) -> (char, &'static str) {
     match tab {
-        IslandTabId::Music => ('\u{E8D6}', "Music"),
+        IslandTabId::Music => ('\u{E80F}', "Music"),
         IslandTabId::Notifications => ('\u{EA8F}', "Notifications"),
         IslandTabId::Calendar => ('\u{E787}', "Calendar"),
         IslandTabId::HardwareMonitor => ('\u{E950}', "Hardware"),
@@ -1135,7 +1231,7 @@ impl IslandOverlay {
             )),
             None => (screen_w_dip * 0.5, island_layout::COLLAPSED_W_NOM_DIP),
         };
-        let layout = island_layout::compute_expanded_layout(screen_w_dip, work_h_dip, anchor_cx_dip);
+        let layout = compute_boring_layout(screen_w_dip, work_h_dip, anchor_cx_dip);
         let now = Instant::now();
         Self {
             hwnd: HWND::default(),
@@ -1218,8 +1314,7 @@ impl IslandOverlay {
         self.anchor_cx_dip = anchor_cx_dip;
         self.collapsed_w_dip = collapsed_w_dip;
         self.fsm.set_last_collapsed_w(collapsed_w_dip);
-        self.layout =
-            island_layout::compute_expanded_layout(screen_w_dip, work_h_dip, anchor_cx_dip);
+        self.layout = compute_boring_layout(screen_w_dip, work_h_dip, anchor_cx_dip);
         if dpi_changed || size_changed {
             self.drop_buffers();
         }
@@ -1428,18 +1523,18 @@ impl IslandOverlay {
                 self.mouse_local = Some((x, y));
                 let outer_l = self.layout.outer_x_local_dip;
                 let outer_r = outer_l + self.layout.outer_w_dip;
-                if y >= 0.0 && y < island_layout::HEADER_H_DIP && x >= outer_l && x < outer_r {
-                    let fx = self.fsm.step(IslandEvent::HeaderClickUp {
-                        reduce_motion: self.reduce_motion,
-                    });
-                    self.run_effects(fx, bar);
-                    return;
-                }
-                if let Some(idx) = island_layout::tab_index_at(&self.layout, x, y) {
+                if let Some(idx) = boring_tab_index_at(&self.layout, x, y) {
                     if let Some(tab) = IslandTabId::from_index(idx) {
                         let fx = self.fsm.step(IslandEvent::TabClickUp(tab));
                         self.run_effects(fx, bar);
                     }
+                    return;
+                }
+                if y >= 0.0 && y < BORING_HEADER_H_DIP && x >= outer_l && x < outer_r {
+                    let fx = self.fsm.step(IslandEvent::HeaderClickUp {
+                        reduce_motion: self.reduce_motion,
+                    });
+                    self.run_effects(fx, bar);
                     return;
                 }
                 if let IslandState::Expanded { active_tab } = self.fsm.state() {
@@ -1564,12 +1659,16 @@ impl IslandOverlay {
             self.layout.outer_x_local_dip,
             self.layout.outer_x_local_dip + self.layout.outer_w_dip,
         );
-        let btn = island_layout::collapse_btn_rect_local(&self.layout);
+        let btn = boring_collapse_btn_rect_local(&self.layout);
         let (new_hdr, new_btn, new_tab, content_pos) = match pos {
             Some((x, y)) => {
-                let hdr = y >= 0.0 && y < island_layout::HEADER_H_DIP && x >= outer_l && x < outer_r;
+                let tab = boring_tab_index_at(&self.layout, x, y);
                 let cb = x >= btn.0 && x < btn.0 + btn.2 && y >= btn.1 && y < btn.1 + btn.3;
-                let tab = island_layout::tab_index_at(&self.layout, x, y);
+                let hdr = tab.is_none()
+                    && y >= 0.0
+                    && y < BORING_HEADER_H_DIP
+                    && x >= outer_l
+                    && x < outer_r;
                 let cx = self.layout.content_x_local_dip;
                 let cy = self.layout.content_y_local_dip;
                 let cpos = if x >= cx
@@ -1909,38 +2008,28 @@ impl IslandOverlay {
         let tab = self.fsm.active_or_target_tab();
         let mode = self.mode;
 
-        let (time_ink, date_ink, grip_col, strip_bg, strip_bd, divider_col, focus_col) = match mode
-        {
+        let (time_ink, date_ink, focus_col) = match mode {
             IslandVisualMode::Win11Dark | IslandVisualMode::Win10Fallback => (
                 rgba4(vt::COLOR_INK_LIGHT_PRIMARY),
                 rgba4(vt::COLOR_INK_LIGHT_SECONDARY),
-                rgba4(COLOR_GRIP_PILL),
-                rgba4(COLOR_TAB_STRIP_BG),
-                Some(rgba4(COLOR_TAB_STRIP_RIM)),
-                rgba4(vt::COLOR_POWER_DIVIDER),
                 rgba4(COLOR_ISLAND_FOCUS_RING),
             ),
             IslandVisualMode::HighContrastDark => (
                 rgba4(vt::COLOR_HC_DARK_FG),
                 rgba4(vt::COLOR_HC_DARK_FG),
-                rgba4(vt::COLOR_HC_DARK_FG),
-                rgba4(vt::COLOR_HC_DARK_BG),
-                Some(rgba4(vt::COLOR_HC_DARK_BORDER)),
-                rgba4(vt::COLOR_HC_DARK_BORDER),
                 rgba4(vt::COLOR_HC_DARK_FOCUS),
             ),
             IslandVisualMode::HighContrastLight => (
                 rgba4(vt::COLOR_HC_LIGHT_FG),
                 rgba4(vt::COLOR_HC_LIGHT_FG),
-                rgba4(vt::COLOR_HC_LIGHT_FG),
-                rgba4(vt::COLOR_HC_LIGHT_BG),
-                Some(rgba4(vt::COLOR_HC_LIGHT_BORDER)),
-                rgba4(vt::COLOR_HC_LIGHT_BORDER),
                 rgba4(vt::COLOR_HC_LIGHT_FOCUS),
             ),
         };
 
-        // 1. Header, 4-tab strip, and hairline divider (surface-local DIPs).
+        // 1. BoringNotch compact header (y = 0..34 DIP):
+        //    Left: 4 sleek circular icon buttons (Home, Notifications, Calendar, Hardware)
+        //    Center: crisp live clock
+        //    Right: live Battery % + vector battery icon + compact collapse button
         let chrome_ctx = IslandRenderCtx {
             s,
             ox: 0.0,
@@ -1955,85 +2044,13 @@ impl IslandOverlay {
         let mut chrome_spots = Vec::new();
         {
             let mut ui = IslandUi::new(&mut pm, chrome_ctx, &mut chrome_spots);
-            let grip = island_layout::grip_pill_rect_local(&self.layout);
-            let btn = island_layout::collapse_btn_rect_local(&self.layout);
+            let btn = boring_collapse_btn_rect_local(&self.layout);
+            let cy = BORING_HEADER_H_DIP * 0.5 + 1.0;
 
-            // Header clock (6:44 PM 600 #F5F5F7FF + 8 DIP + Wed 16 Dec 400 #AEAEB2FF).
-            let (time_s, date_s) = crate::menubar::split_clock_text(&self.clock_cached);
-            let tx = self.layout.content_x_local_dip;
-            let cy = island_layout::HEADER_H_DIP * 0.5;
-            let tw = ui.text_mid(tx, cy, time_s, 11.5, 600, time_ink, 0.0);
-            if let Some(ds) = date_s {
-                let dx = tx + tw + island_layout::COLLAPSED_CLOCK_GAP_DIP;
-                let max_dw = (grip.0 - dx - 6.0).max(0.0);
-                if max_dw > 8.0 {
-                    ui.text_mid(dx, cy, ds, 11.0, 400, date_ink, max_dw);
-                }
-            }
-
-            // Centered grip pill (32 x 4, r = 2).
-            ui.fill(grip.0, grip.1, grip.2, grip.3, island_layout::GRIP_PILL_R_DIP, grip_col);
-
-            // Collapse chevron button (28 x 22, r = 6, U+E70E).
-            let (btn_bg, btn_bd, btn_ink) = match mode {
-                IslandVisualMode::Win11Dark | IslandVisualMode::Win10Fallback => {
-                    let bg = if self.hover_collapse_btn || self.hover_header {
-                        rgba4(COLOR_COLLAPSE_BTN_HOVER)
-                    } else {
-                        rgba4(COLOR_COLLAPSE_BTN_BG)
-                    };
-                    let ink = if self.hover_collapse_btn || self.hover_header {
-                        time_ink
-                    } else {
-                        date_ink
-                    };
-                    (bg, Some(rgba4(COLOR_COLLAPSE_BTN_RIM)), ink)
-                }
-                IslandVisualMode::HighContrastDark => {
-                    if self.hover_collapse_btn || self.hover_header {
-                        (rgba4(vt::COLOR_HC_DARK_FG), Some(focus_col), rgba4(vt::COLOR_HC_DARK_BG))
-                    } else {
-                        (
-                            rgba4(vt::COLOR_HC_DARK_BG),
-                            Some(rgba4(vt::COLOR_HC_DARK_BORDER)),
-                            rgba4(vt::COLOR_HC_DARK_FG),
-                        )
-                    }
-                }
-                IslandVisualMode::HighContrastLight => {
-                    if self.hover_collapse_btn || self.hover_header {
-                        (
-                            rgba4(vt::COLOR_HC_LIGHT_FG),
-                            Some(focus_col),
-                            rgba4(vt::COLOR_HC_LIGHT_BG),
-                        )
-                    } else {
-                        (
-                            rgba4(vt::COLOR_HC_LIGHT_BG),
-                            Some(rgba4(vt::COLOR_HC_LIGHT_BORDER)),
-                            rgba4(vt::COLOR_HC_LIGHT_FG),
-                        )
-                    }
-                }
-            };
-            ui.fill(btn.0, btn.1, btn.2, btn.3, island_layout::COLLAPSE_BTN_R_DIP, btn_bg);
-            if let Some(bd) = btn_bd {
-                ui.outline(btn.0, btn.1, btn.2, btn.3, island_layout::COLLAPSE_BTN_R_DIP, 1.0, bd);
-            }
-            ui.glyph(btn.0 + btn.2 * 0.5, btn.1 + btn.3 * 0.5, '\u{E70E}', 10.0, btn_ink);
-
-            // 4-tab segmented strip track (360 x 30, r = 8).
-            let sx = self.layout.content_x_local_dip;
-            let sy = island_layout::HEADER_H_DIP;
-            let sw = self.layout.content_w_dip;
-            let sh = island_layout::TAB_STRIP_H_DIP;
-            ui.fill(sx, sy, sw, sh, island_layout::TAB_RADIUS_DIP, strip_bg);
-            if let Some(bd) = strip_bd {
-                ui.outline(sx, sy, sw, sh, island_layout::TAB_RADIUS_DIP, 1.0, bd);
-            }
-
+            // Top-left circular icon buttons (BoringNotch style).
             for (i, item) in IslandTabId::ALL.iter().enumerate() {
-                let (bx, by, bw, bh) = island_layout::tab_button_rect_local(&self.layout, i);
+                let (bx, by, bw, bh) = boring_tab_rect_local(&self.layout, i);
+                let br = bw * 0.5;
                 let is_active = *item == tab;
                 let is_hover = self.hover_tab == Some(i) && !is_active;
                 let (fill_col, bd_col, bd_w, ink) = match mode {
@@ -2046,7 +2063,6 @@ impl IslandOverlay {
                                 rgba4(COLOR_TAB_ACTIVE_INK),
                             )
                         } else if is_hover {
-                            // Authoritative hover ink for inactive tab: #F5F5F7FF (8.26:1).
                             (Some(rgba4(COLOR_TAB_HOVER_FILL)), None, 0.0, rgba4(vt::COLOR_INK_LIGHT_PRIMARY))
                         } else {
                             (None, None, 0.0, rgba4(vt::COLOR_INK_LIGHT_SECONDARY))
@@ -2063,7 +2079,6 @@ impl IslandOverlay {
                         } else if is_hover {
                             (Some(rgba4(COLOR_TAB_HOVER_FILL)), None, 0.0, rgba4(vt::COLOR_INK_LIGHT_PRIMARY))
                         } else {
-                            // A11Y-07: promote inactive tab ink over Win10 dark strip to #FFFFFFB0 (5.47:1).
                             (None, None, 0.0, rgba4(COLOR_A11Y07_WHITE_69))
                         }
                     }
@@ -2117,45 +2132,113 @@ impl IslandOverlay {
                     }
                 };
                 if let Some(fc) = fill_col {
-                    ui.fill(bx, by, bw, bh, island_layout::TAB_RADIUS_DIP, fc);
+                    ui.fill(bx, by, bw, bh, br, fc);
                 }
                 if let Some(bc) = bd_col {
-                    ui.outline(bx, by, bw, bh, island_layout::TAB_RADIUS_DIP, bd_w, bc);
+                    ui.outline(bx, by, bw, bh, br, bd_w, bc);
                 }
                 if self.keyboard_focus && is_active {
-                    ui.outline(
-                        bx,
-                        by,
-                        bw,
-                        bh,
-                        island_layout::TAB_RADIUS_DIP,
-                        vt::HC_FOCUS_RING_WIDTH_DIP,
-                        focus_col,
-                    );
+                    ui.outline(bx, by, bw, bh, br, vt::HC_FOCUS_RING_WIDTH_DIP, focus_col);
                 }
+                let (glyph_ch, _) = tab_meta(*item);
+                ui.glyph(bx + bw * 0.5, by + bh * 0.5, glyph_ch, 11.0, ink);
 
-                let (glyph_ch, key) = tab_meta(*item);
-                let label = crate::i18n::t(key);
-                let font_sz = if label == "Notifications" || label.chars().count() >= 11 {
-                    9.5
-                } else {
-                    10.0
-                };
-                let weight = if is_active { 600 } else { 500 };
-                let icon_sz = 9.5;
-                let icon_gap = 2.5;
-                let max_lw = (bw - icon_sz - icon_gap - 8.0).clamp(24.0, 66.0);
-                let lw = ui.text_w(label, font_sz, weight).min(max_lw);
-                let total = icon_sz + icon_gap + lw;
-                let start_x = bx + (bw - total) * 0.5;
-                let tcy = by + bh * 0.5;
-                ui.glyph(start_x + icon_sz * 0.5, tcy, glyph_ch, icon_sz, ink);
-                ui.text_mid(start_x + icon_sz + icon_gap, tcy, label, font_sz, weight, ink, max_lw);
+                // Subtle unread badge dot on Notifications icon when unread > 0.
+                if *item == IslandTabId::Notifications && self.last_summary.unread_count > 0 {
+                    ui.circle(bx + bw - 4.0, by + 4.5, 2.5, rgba4(vt::COLOR_ACCENT_BLUE));
+                }
             }
 
-            // Hairline divider (1 px at y = 63.0 DIP).
-            let div_h = vt::hairline_px(s) / s;
-            ui.fill(sx, island_layout::DIVIDER_Y_DIP, sw, div_h, 0.0, divider_col);
+            // Centered compact live clock (`18:15  Sat 26 Dec`).
+            let (time_s, date_s) = crate::menubar::split_clock_text(&self.clock_cached);
+            let tw = ui.text_w(time_s, 11.2, 600);
+            let dw = date_s.map_or(0.0, |ds| ui.text_w(ds, 10.5, 400) + 6.0);
+            let total_cw = tw + dw;
+            let clock_x = self.layout.anchor_cx_local_dip - total_cw * 0.5;
+            ui.text_mid(clock_x, cy, time_s, 11.2, 600, time_ink, 0.0);
+            if let Some(ds) = date_s {
+                ui.text_mid(clock_x + tw + 6.0, cy, ds, 10.5, 400, date_ink, 110.0);
+            }
+
+            // Top-right Battery % + sleek rounded vector battery icon (BoringNotch style).
+            if let Some((pct, charging)) = read_battery() {
+                let bat_w = 20.0;
+                let bat_h = 10.0;
+                let bat_x = btn.0 - 8.0 - bat_w - 2.5;
+                let bat_y = cy - bat_h * 0.5;
+                let pct_s = format!("{pct}%");
+                let pct_w = ui.text_w(&pct_s, 10.2, 500);
+                ui.text_mid(bat_x - 5.0 - pct_w, cy, &pct_s, 10.2, 500, date_ink, 0.0);
+
+                let frame_col = if mode.is_high_contrast() {
+                    time_ink
+                } else {
+                    (255, 255, 255, 0x88)
+                };
+                let fill_col = if mode.is_high_contrast() {
+                    time_ink
+                } else if charging {
+                    rgba4(vt::COLOR_TINT_GREEN)
+                } else if pct <= 20 {
+                    rgba4(vt::COLOR_BADGE_RED)
+                } else {
+                    (245, 245, 247, 0xE6)
+                };
+                ui.outline(bat_x, bat_y, bat_w, bat_h, 2.5, 1.0, frame_col);
+                ui.fill(bat_x + bat_w + 1.0, cy - 2.0, 1.6, 4.0, 0.8, frame_col);
+                let inner_max = (bat_w - 4.0).max(1.0);
+                let fill_w = (inner_max * (pct as f32 / 100.0)).clamp(1.5, inner_max);
+                ui.fill(bat_x + 2.0, bat_y + 2.0, fill_w, bat_h - 4.0, 1.0, fill_col);
+            }
+
+            // Compact circular collapse chevron button at far right (`24 × 24`).
+            let (btn_bg, btn_bd, btn_ink) = match mode {
+                IslandVisualMode::Win11Dark | IslandVisualMode::Win10Fallback => {
+                    let bg = if self.hover_collapse_btn || self.hover_header {
+                        rgba4(COLOR_COLLAPSE_BTN_HOVER)
+                    } else {
+                        rgba4(COLOR_COLLAPSE_BTN_BG)
+                    };
+                    let ink = if self.hover_collapse_btn || self.hover_header {
+                        time_ink
+                    } else {
+                        date_ink
+                    };
+                    (bg, Some(rgba4(COLOR_COLLAPSE_BTN_RIM)), ink)
+                }
+                IslandVisualMode::HighContrastDark => {
+                    if self.hover_collapse_btn || self.hover_header {
+                        (rgba4(vt::COLOR_HC_DARK_FG), Some(focus_col), rgba4(vt::COLOR_HC_DARK_BG))
+                    } else {
+                        (
+                            rgba4(vt::COLOR_HC_DARK_BG),
+                            Some(rgba4(vt::COLOR_HC_DARK_BORDER)),
+                            rgba4(vt::COLOR_HC_DARK_FG),
+                        )
+                    }
+                }
+                IslandVisualMode::HighContrastLight => {
+                    if self.hover_collapse_btn || self.hover_header {
+                        (
+                            rgba4(vt::COLOR_HC_LIGHT_FG),
+                            Some(focus_col),
+                            rgba4(vt::COLOR_HC_LIGHT_BG),
+                        )
+                    } else {
+                        (
+                            rgba4(vt::COLOR_HC_LIGHT_BG),
+                            Some(rgba4(vt::COLOR_HC_LIGHT_BORDER)),
+                            rgba4(vt::COLOR_HC_LIGHT_FG),
+                        )
+                    }
+                }
+            };
+            let btn_r = btn.2 * 0.5;
+            ui.fill(btn.0, btn.1, btn.2, btn.3, btn_r, btn_bg);
+            if let Some(bd) = btn_bd {
+                ui.outline(btn.0, btn.1, btn.2, btn.3, btn_r, 1.0, bd);
+            }
+            ui.glyph(btn.0 + btn.2 * 0.5, btn.1 + btn.3 * 0.5, '\u{E70E}', 9.5, btn_ink);
         }
 
         // 2. Active 4-tab content box (360 x 220 DIP nominal, origin (44, 66)).

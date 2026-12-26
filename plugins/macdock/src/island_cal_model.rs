@@ -80,6 +80,61 @@ pub const fn weekday_order(week_start: u8) -> [usize; 7] {
     ]
 }
 
+/// Shifts `(y, m, d)` by `delta` days across month/year boundaries (clamped to `MIN_YEAR..=MAX_YEAR`).
+pub fn add_days(mut y: i32, mut m: i32, mut d: i32, mut delta: i32) -> (i32, i32, i32) {
+    m = m.clamp(1, 12);
+    d = d.clamp(1, days_in(y, m).max(1));
+    while delta > 0 {
+        let dim = days_in(y, m);
+        if d + delta <= dim {
+            d += delta;
+            delta = 0;
+        } else {
+            delta -= dim - d + 1;
+            d = 1;
+            if m == 12 {
+                if y >= MAX_YEAR {
+                    return (MAX_YEAR, 12, 31);
+                }
+                y += 1;
+                m = 1;
+            } else {
+                m += 1;
+            }
+        }
+    }
+    while delta < 0 {
+        if d + delta >= 1 {
+            d += delta;
+            delta = 0;
+        } else {
+            delta += d;
+            if m == 1 {
+                if y <= MIN_YEAR {
+                    return (MIN_YEAR, 1, 1);
+                }
+                y -= 1;
+                m = 12;
+            } else {
+                m -= 1;
+            }
+            d = days_in(y, m);
+        }
+    }
+    (y, m, d)
+}
+
+/// Returns a 5-day strip centered on `today` (`-2..=+2`) as `(year, month, day, weekday_sun0, is_today)`.
+pub fn week_strip(today: (i32, i32, i32)) -> [(i32, i32, i32, u8, bool); 5] {
+    let mut out = [(today.0, today.1, today.2, 0u8, false); 5];
+    for (idx, offset) in (-2..=2).enumerate() {
+        let (y, m, d) = add_days(today.0, today.1, today.2, offset);
+        let wd = weekday(y, m, d) as u8;
+        out[idx] = (y, m, d, wd, offset == 0);
+    }
+    out
+}
+
 /// Builds the fixed `42`-cell (`6×7`) grid for `(year, month)` starting each row on `week_start`
 /// (`0 = Sunday`, `1 = Monday`).
 pub fn build_month_grid(
@@ -178,5 +233,14 @@ mod tests {
         assert_eq!(weekday_order(1), [1, 2, 3, 4, 5, 6, 0]);
         assert_eq!(windows_first_day_to_week_start(0), 1);
         assert_eq!(windows_first_day_to_week_start(6), 0);
+    }
+
+    #[test]
+    fn week_strip_rolls_across_month_and_year_boundaries() {
+        let s = week_strip((2026, 12, 31));
+        assert_eq!((s[0].1, s[0].2, s[0].4), (12, 29, false));
+        assert_eq!((s[2].0, s[2].1, s[2].2, s[2].4), (2026, 12, 31, true));
+        assert_eq!((s[3].0, s[3].1, s[3].2, s[3].4), (2027, 1, 1, false));
+        assert_eq!((s[4].0, s[4].1, s[4].2, s[4].4), (2027, 1, 2, false));
     }
 }

@@ -19,18 +19,16 @@ use windows::Win32::System::SystemInformation::GetTickCount64;
 use crate::fly_cal;
 use crate::flyout::rgba4;
 use crate::i18n::{self, Lang};
-use crate::island::{IslandTabRenderer, IslandUi};
-use crate::island_cal_model::{build_month_grid, step_month, weekday_order};
+use crate::island::{
+    IslandTabRenderer, IslandUi, BORING_CONTENT_H_DIP, BORING_CONTENT_W_DIP,
+};
+use crate::island_cal_model::{build_month_grid, step_month, week_strip, weekday, weekday_order};
 use crate::island_fsm::{
     resolve_async_state, IslandAction, IslandAsyncState, IslandCollapsedSummary, IslandRenderCtx,
     IslandTabHost, IslandTabId, IslandVisualMode, ISLAND_MASK_HWMON, ISLAND_MASK_MUSIC,
     ISLAND_MASK_NOTIFICATIONS, ISLAND_MASK_SUMMARY,
 };
 use crate::island_hwmon::{HwMonService, HwMonStatus};
-use crate::island_layout::{
-    ASYNC_CARD_RECT_DIP, ASYNC_DUAL_LEFT_CTA_RECT_DIP, ASYNC_DUAL_RIGHT_CTA_RECT_DIP,
-    ASYNC_HWMON_BANNER_RECT_DIP, ASYNC_HWMON_RETRY_RECT_DIP, ASYNC_PRIMARY_CTA_RECT_DIP,
-};
 use crate::island_hwmon_model::{
     bar_color_tier, disk_pct, format_bytes, format_temp_c, ram_pct, usage_frac, BarColorTier,
     DriveSelector, HwMonSnapshot,
@@ -50,8 +48,7 @@ use crate::visual_tokens::{
     COLOR_ISLAND_BAR_TRACK, COLOR_ISLAND_CAL_AWAY, COLOR_ISLAND_CTA_HOVER,
     COLOR_ISLAND_TEXT_MUTED, COLOR_POWER_DIVIDER, COLOR_STATUS_WARN, COLOR_TINT_GREEN,
     COLOR_TINT_ORANGE, COLOR_TINT_PURPLE, COLOR_WIN10_HAIRLINE_DARK, FLYOUT_BORDER_COLOR,
-    HC_BORDER_WIDTH_DIP, ISLAND_CONTENT_H_DIP, ISLAND_CONTENT_W_DIP, ISLAND_HWMON_CARD_H_DIP,
-    ISLAND_HWMON_CARD_W_DIP, ISLAND_HWMON_GRID_GAP_DIP,
+    HC_BORDER_WIDTH_DIP,
 };
 
 type Rgba = (u8, u8, u8, u8);
@@ -103,13 +100,14 @@ const COLOR_ISLAND_RETRY_INK: [u8; 4] = crate::visual_tokens::COLOR_ISLAND_RETRY
 const ISLAND_SKELETON_R_DIP: f32 = crate::visual_tokens::ISLAND_SKELETON_RADIUS_DIP;
 const ISLAND_ASYNC_CARD_R_DIP: f32 = crate::visual_tokens::ISLAND_ASYNC_CARD_RADIUS_DIP;
 
-// Hit-test spot IDs inside the 360 × 220 DIP content slot.
+// Hit-test spot IDs inside the BoringNotch 492 × 138 DIP content slot.
 const ID_MUSIC_SEEK: u32 = 10;
 const ID_MUSIC_PREV: u32 = 11;
 const ID_MUSIC_PLAY: u32 = 12;
 const ID_MUSIC_NEXT: u32 = 13;
 const ID_MUSIC_REFRESH: u32 = 14;
 const ID_MUSIC_RETRY: u32 = 15;
+const ID_HOME_CAL: u32 = 16;
 
 const ID_NOTIF_SETTINGS: u32 = 20;
 const ID_NOTIF_CENTER: u32 = 21;
@@ -125,34 +123,54 @@ const ID_CAL_SETTINGS: u32 = 33;
 const ID_HWMON_DISK: u32 = 40;
 const ID_HWMON_RETRY: u32 = 41;
 
-// Geometry constants (`dsg4_sa2-island-4tab-ui-spec.md` §3, `360 × 220 DIP`).
-const SEEK_X: f32 = 8.0;
-const SEEK_Y: f32 = 108.0;
-const SEEK_W: f32 = 344.0;
-const SEEK_H: f32 = 24.0;
+// BoringNotch Home (Music left + Mini Week Calendar right) geometry (`492 × 138 DIP`).
+const SEEK_X: f32 = 120.0;
+const SEEK_Y: f32 = 60.0;
+const SEEK_W: f32 = 190.0;
+const SEEK_H: f32 = 22.0;
+const MUSIC_PREV_RECT: [f32; 4] = [163.0, 98.0, 28.0, 28.0];
+const MUSIC_PLAY_RECT: [f32; 4] = [199.0, 96.0, 32.0, 32.0];
+const MUSIC_NEXT_RECT: [f32; 4] = [239.0, 98.0, 28.0, 28.0];
+const MUSIC_CTA_RECT: [f32; 4] = [120.0, 94.0, 112.0, 26.0];
+const HOME_CAL_RECT: [f32; 4] = [332.0, 10.0, 160.0, 118.0];
 
-const NOTIF_LIST_Y: f32 = 32.0;
-const NOTIF_LIST_W: f32 = 350.0;
-const NOTIF_LIST_H: f32 = ISLAND_CONTENT_H_DIP - NOTIF_LIST_Y; // 188.0 DIP
-const NOTIF_CARD_H: f32 = 44.0;
-const NOTIF_WHEEL_STEP: f32 = 40.0;
+// Notifications tab geometry (`492 × 138 DIP`).
+const NOTIF_CLEAR_RECT: [f32; 4] = [418.0, 0.0, 70.0, 24.0];
+const NOTIF_LIST_Y: f32 = 26.0;
+const NOTIF_LIST_W: f32 = 482.0;
+const NOTIF_LIST_H: f32 = BORING_CONTENT_H_DIP - NOTIF_LIST_Y; // 112.0 DIP
+const NOTIF_CARD_H: f32 = 42.0;
+const NOTIF_WHEEL_STEP: f32 = 36.0;
+const NOTIF_SETTINGS_RECT: [f32; 4] = [76.0, 104.0, 166.0, 26.0];
+const NOTIF_CENTER_RECT: [f32; 4] = [252.0, 104.0, 166.0, 26.0];
+const NOTIF_UNSPEC_CENTER_RECT: [f32; 4] = [160.0, 104.0, 172.0, 26.0];
+const NOTIF_RETRY_RECT: [f32; 4] = [120.0, 104.0, 110.0, 26.0];
+const NOTIF_TO_SETTINGS_RECT: [f32; 4] = [240.0, 104.0, 172.0, 26.0];
 
-const CAL_INSET_X: f32 = 12.0;
-const CAL_CELL_W: f32 = 48.0;
+// Full Month Calendar tab geometry (`492 × 138 DIP`).
+const CAL_LEFT_W: f32 = 172.0;
+const CAL_PREV_RECT: [f32; 4] = [118.0, 2.0, 24.0, 24.0];
+const CAL_NEXT_RECT: [f32; 4] = [146.0, 2.0, 24.0, 24.0];
+const CAL_SETTINGS_RECT: [f32; 4] = [0.0, 108.0, 170.0, 26.0];
+const CAL_INSET_X: f32 = 188.0;
+const CAL_CELL_W: f32 = 43.4;
 const CAL_HEADER_H: f32 = 24.0;
-const CAL_WEEKDAY_H: f32 = 18.0;
-const CAL_ROW_H: f32 = 24.0;
-const CAL_GRID_Y: f32 = CAL_HEADER_H + CAL_WEEKDAY_H; // 42.0 DIP
-const CAL_DIVIDER_Y: f32 = 191.0;
-const CAL_FOOTER_Y: f32 = 196.0;
-const CAL_FOOTER_H: f32 = 24.0;
+const CAL_GRID_Y: f32 = 18.0;
+const CAL_ROW_H: f32 = 19.5;
 
+// Hardware Monitor 4-column horizontal row geometry (`492 × 138 DIP`).
+const HWMON_CARD_W: f32 = 117.0;
+const HWMON_CARD_H: f32 = 122.0;
+const HWMON_CARD_Y: f32 = 8.0;
+const HWMON_CARD_GAP: f32 = 8.0;
 const HWMON_CARD_R: f32 = 12.0;
-const HWMON_BAR_X: f32 = 12.0;
-const HWMON_BAR_Y: f32 = 79.0;
-const HWMON_BAR_W: f32 = 151.0;
+const HWMON_BAR_X: f32 = 10.0;
+const HWMON_BAR_Y: f32 = 90.0;
+const HWMON_BAR_W: f32 = 97.0;
 const HWMON_BAR_H: f32 = 6.0;
 const HWMON_BAR_R: f32 = 3.0;
+const HWMON_TIMEOUT_BANNER_RECT: [f32; 4] = [0.0, 108.0, 492.0, 26.0];
+const HWMON_TIMEOUT_RETRY_RECT: [f32; 4] = [416.0, 110.0, 72.0, 22.0];
 
 const URI_NOTIF_SETTINGS: &str = "ms-settings:notifications";
 const URI_ACTION_CENTER: &str = "ms-actioncenter:";
@@ -553,58 +571,127 @@ impl IslandTabs {
     fn draw_music(&mut self, ui: &mut IslandUi<'_>, pal: &Palette, reduce_motion: bool) {
         if let Some(snap) = self.media.clone() {
             self.draw_music_ready(ui, pal, &snap, reduce_motion);
-            return;
+        } else {
+            let st = media_service::status();
+            let async_st = resolve_async_state(
+                st == MediaStatus::Loading,
+                st == MediaStatus::TimedOut,
+                false,
+                true,
+            );
+            match async_st {
+                IslandAsyncState::Loading => self.draw_music_loading(ui, pal, reduce_motion),
+                IslandAsyncState::TimedOut => self.draw_music_timeout(ui, pal),
+                _ => self.draw_music_empty(ui, pal),
+            }
         }
-        let st = media_service::status();
-        let async_st = resolve_async_state(
-            st == MediaStatus::Loading,
-            st == MediaStatus::TimedOut,
-            false,
-            true,
-        );
-        match async_st {
-            IslandAsyncState::Loading => self.draw_music_loading(ui, pal, reduce_motion),
-            IslandAsyncState::TimedOut => self.draw_music_timeout(ui, pal),
-            _ => self.draw_music_empty(ui, pal),
+        // BoringNotch vertical hairline divider + right-side 5-day Week Calendar strip.
+        ui.fill(322.0, 14.0, 1.0, 110.0, 0.0, pal.divider);
+        self.draw_home_mini_calendar(ui, pal);
+    }
+
+    fn draw_home_mini_calendar(&self, ui: &mut IslandUi<'_>, pal: &Palette) {
+        let [rx, ry, rw, rh] = HOME_CAL_RECT;
+        let hov = ui.hit(ID_HOME_CAL, rx, ry, rw, rh);
+        if hov && !pal.is_hc {
+            ui.fill(rx - 4.0, ry - 2.0, rw + 8.0, rh + 4.0, 12.0, (255, 255, 255, 0x0A));
         }
+
+        let today = fly_cal::today();
+        let strip = week_strip(today);
+        let lang = i18n::lang();
+        let wd_short: [&str; 7] = match lang {
+            Lang::ZhCn => ["日", "一", "二", "三", "四", "五", "六"],
+            Lang::Id => ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"],
+            Lang::En => ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
+        };
+
+        let slot_w = 30.0f32;
+        let slot_h = 48.0f32;
+        let slot_gap = 2.5f32;
+        let strip_y = 14.0f32;
+
+        for (i, &(_, _, day, wd, is_today)) in strip.iter().enumerate() {
+            let sx = rx + i as f32 * (slot_w + slot_gap);
+            let cx = sx + slot_w * 0.5;
+            if is_today {
+                ui.fill(sx, strip_y, slot_w, slot_h, 10.0, pal.today_fill);
+                if !pal.is_hc {
+                    ui.fill(sx + 1.0, strip_y + 1.0, slot_w - 2.0, 14.0, 9.0, (255, 255, 255, 0x26));
+                    ui.outline(sx, strip_y, slot_w, slot_h, 10.0, 1.0, (255, 255, 255, 0x38));
+                }
+            }
+            let wd_str = wd_short[(wd as usize) % 7];
+            let day_str = day.to_string();
+            let wd_col = if is_today {
+                if pal.is_hc { pal.today_ink } else { (255, 255, 255, 0xE6) }
+            } else {
+                pal.text_muted_bare
+            };
+            let day_col = if is_today {
+                if pal.is_hc { pal.today_ink } else { (255, 255, 255, 0xFF) }
+            } else {
+                pal.text_primary
+            };
+            let wd_w = ui.text_w(wd_str, 9.2, 500);
+            ui.text_mid(cx - wd_w * 0.5, strip_y + 13.0, wd_str, 9.2, 500, wd_col, 0.0);
+            let day_weight = if is_today { 700 } else { 500 };
+            let day_w = ui.text_w(&day_str, 13.5, day_weight);
+            ui.text_mid(cx - day_w * 0.5, strip_y + 33.0, &day_str, 13.5, day_weight, day_col, 0.0);
+        }
+
+        let (no_events, free_time) = match lang {
+            Lang::Id => ("Tidak ada acara hari ini", "Nikmati waktu luangmu!"),
+            Lang::ZhCn => ("今天没有日程", "享受空闲时光！"),
+            Lang::En => ("No events today", "Enjoy your free time!"),
+        };
+        let center_x = rx + rw * 0.5;
+        let nw = ui.text_w(no_events, 11.2, 600).min(rw);
+        ui.text_mid(center_x - nw * 0.5, 86.0, no_events, 11.2, 600, pal.text_primary, rw);
+        let fw = ui.text_w(free_time, 9.8, 400).min(rw);
+        ui.text_mid(center_x - fw * 0.5, 103.0, free_time, 9.8, 400, pal.text_muted_bare, rw);
     }
 
     fn draw_music_loading(&self, ui: &mut IslandUi<'_>, pal: &Palette, reduce_motion: bool) {
-        // M-D4 Panel 1A: cover art & metadata skeleton + spinner (static when ReduceMotion)
-        Self::draw_skeleton_block(ui, 8.0, 18.0, 72.0, 72.0, pal, reduce_motion);
-        Self::draw_skeleton_block(ui, 94.0, 24.0, 196.0, 16.0, pal, reduce_motion);
-        Self::draw_skeleton_block(ui, 94.0, 48.0, 142.0, 12.0, pal, reduce_motion);
-        Self::draw_skeleton_block(ui, 94.0, 68.0, 108.0, 10.0, pal, reduce_motion);
-        Self::draw_skeleton_block(ui, 8.0, 116.0, 344.0, 6.0, pal, reduce_motion);
-        Self::draw_spinner(ui, 180.0, 152.0, pal, reduce_motion);
-        let msg = i18n::t("Connecting to media session…");
-        let mw = ui.text_w(msg, 11.5, 500).min(340.0);
-        let ink = if pal.is_hc { pal.text_primary } else { rgba4(COLOR_ISLAND_ASYNC_MUTED) };
-        ui.text_mid((ISLAND_CONTENT_W_DIP - mw) * 0.5, 182.0, msg, 11.5, 500, ink, 340.0);
+        Self::draw_skeleton_block(ui, 2.0, 16.0, 104.0, 104.0, pal, reduce_motion);
+        Self::draw_skeleton_block(ui, 120.0, 22.0, 150.0, 15.0, pal, reduce_motion);
+        Self::draw_skeleton_block(ui, 120.0, 44.0, 110.0, 11.0, pal, reduce_motion);
+        Self::draw_skeleton_block(ui, 120.0, 68.0, 186.0, 6.0, pal, reduce_motion);
+        Self::draw_spinner(ui, 136.0, 104.0, pal, reduce_motion);
+        ui.text_mid(
+            154.0,
+            104.0,
+            i18n::t("Connecting to media session…"),
+            10.5,
+            500,
+            if pal.is_hc { pal.text_primary } else { rgba4(COLOR_ISLAND_ASYNC_MUTED) },
+            156.0,
+        );
     }
 
     fn draw_music_timeout(&self, ui: &mut IslandUi<'_>, pal: &Palette) {
-        let [cx, cy, cw, ch] = ASYNC_CARD_RECT_DIP;
-        let (bg, bd, title_ink, body_ink) = if pal.is_hc {
-            (pal.card_fill, pal.card_border, pal.text_primary, pal.text_primary)
-        } else {
-            (
-                rgba4(COLOR_ISLAND_TIMEOUT_BG),
-                rgba4(COLOR_ISLAND_TIMEOUT_BORDER),
-                rgba4(COLOR_ISLAND_TIMEOUT_TITLE),
-                rgba4(COLOR_ISLAND_TIMEOUT_BODY),
-            )
-        };
-        ui.fill(cx, cy, cw, ch, ISLAND_ASYNC_CARD_R_DIP, bg);
-        ui.outline(cx, cy, cw, ch, ISLAND_ASYNC_CARD_R_DIP, pal.border_w, bd);
-        ui.glyph(180.0, cy + 30.0, '\u{E7BA}', 20.0, title_ink);
-        let head = i18n::t("Media session timed out (3 s)");
-        let hw = ui.text_w(head, 12.5, 600).min(cw - 24.0);
-        ui.text_mid(cx + (cw - hw) * 0.5, cy + 62.0, head, 12.5, 600, title_ink, cw - 24.0);
-        let sub = i18n::t("GSMTC did not respond in time. Click Retry to reconnect.");
-        let sw = ui.text_w(sub, 10.8, 400).min(cw - 24.0);
-        ui.text_mid(cx + (cw - sw) * 0.5, cy + 88.0, sub, 10.8, 400, body_ink, cw - 24.0);
-        let [bx, by, bw, bh] = ASYNC_PRIMARY_CTA_RECT_DIP;
+        ui.fill(2.0, 16.0, 104.0, 104.0, 16.0, pal.card_fill);
+        ui.outline(2.0, 16.0, 104.0, 104.0, 16.0, pal.border_w, pal.card_border);
+        ui.glyph(54.0, 68.0, '\u{E7BA}', 24.0, rgba4(COLOR_ISLAND_TIMEOUT_TITLE));
+        ui.text_mid(
+            120.0,
+            34.0,
+            i18n::t("Media session timed out (3 s)"),
+            12.0,
+            600,
+            if pal.is_hc { pal.text_primary } else { rgba4(COLOR_ISLAND_TIMEOUT_TITLE) },
+            190.0,
+        );
+        ui.text_mid(
+            120.0,
+            56.0,
+            i18n::t("GSMTC did not respond in time. Click Retry to reconnect."),
+            10.2,
+            400,
+            pal.text_secondary,
+            190.0,
+        );
+        let [bx, by, bw, bh] = MUSIC_CTA_RECT;
         Self::draw_retry_cta(ui, ID_MUSIC_RETRY, Rect::new(bx, by, bw, bh), i18n::t("Retry"), pal);
     }
 
@@ -615,9 +702,8 @@ impl IslandTabs {
         snap: &MediaSnapshot,
         reduce_motion: bool,
     ) {
-
-        // Cover art 72×72 at (8, 18), r = 10
-        let (ax, ay, asz) = (8.0, 18.0, 72.0);
+        // Large BoringNotch album art 104×104 at (2, 16), r = 16
+        let (ax, ay, asz) = (2.0, 16.0, 104.0);
         if let Some(art) = snap.art.as_ref() {
             let side = art.width().min(art.height()).max(1) as f32;
             let sw = asz * art.width() as f32 / side;
@@ -629,25 +715,37 @@ impl IslandTabs {
                 sw,
                 sh,
                 (ax, ay, asz, asz),
-                10.0,
+                16.0,
             );
         } else {
-            ui.fill(ax, ay, asz, asz, 10.0, pal.card_fill);
-            ui.glyph(ax + asz * 0.5, ay + asz * 0.5, '\u{E8D6}', 24.0, pal.text_card_secondary);
+            ui.fill(ax, ay, asz, asz, 16.0, pal.card_fill);
+            ui.glyph(ax + asz * 0.5, ay + asz * 0.5, '\u{E8D6}', 28.0, pal.text_card_secondary);
         }
         let art_border = if pal.is_hc {
             pal.card_border
         } else {
             rgba4(COL_WHITE_14)
         };
-        ui.outline(ax, ay, asz, asz, 10.0, pal.border_w, art_border);
+        ui.outline(ax, ay, asz, asz, 16.0, pal.border_w, art_border);
 
-        // Title / Artist / Album (`x = 94, max_w = 224` leaving room for top-right mini wave)
-        ui.text_mid(94.0, 34.0, &snap.title, 14.0, 600, pal.text_primary, 224.0);
-        ui.text_mid(94.0, 54.0, &snap.artist, 12.0, 400, pal.text_secondary, 258.0);
-        if !snap.album.is_empty() {
-            ui.text_mid(94.0, 72.0, &snap.album, 11.0, 400, pal.text_muted_bare, 258.0);
+        // Mini circular music-app badge at bottom-right corner of album art (BoringNotch signature).
+        let (bcx, bcy) = (ax + asz - 8.0, ay + asz - 8.0);
+        if !pal.is_hc {
+            ui.circle(bcx, bcy, 11.5, (14, 15, 20, 0xF5));
         }
+        let badge_col = if pal.is_hc {
+            pal.play_fill
+        } else if snap.playing {
+            (0x1D, 0xB9, 0x54, 0xFF) // vivid Spotify-style playing green
+        } else {
+            pal.music_bar_fill
+        };
+        ui.circle(bcx, bcy, 9.5, badge_col);
+        ui.glyph(bcx, bcy, '\u{E8D6}', 9.0, (255, 255, 255, 0xFF));
+
+        // Track Title + Artist (`x = 120`, leaving room on right for mini 5-bar wave)
+        ui.text_mid(120.0, 28.0, &snap.title, 14.2, 600, pal.text_primary, 162.0);
+        ui.text_mid(120.0, 47.0, &snap.artist, 11.6, 400, pal.text_secondary, 190.0);
 
         // Timeline estimate + anti-jitter
         // SAFETY: `GetTickCount64` returns monotonic uptime milliseconds with no preconditions.
@@ -659,22 +757,22 @@ impl IslandTabs {
             0.0
         };
 
-        // Compact 5-bar animated soundwave indicator at top-right (`x = 326..352, cy = 34`)
+        // Compact 5-bar animated soundwave at top-right of music block (`x = 286..310, cy = 28`)
         for i in 0..5usize {
-            let bx = 328.0 + i as f32 * 5.0;
+            let bx = 286.0 + i as f32 * 5.0;
             let h = if animate_wave {
                 let s1 = (phase * 1.45 + i as f32 * 1.15).sin();
                 let s2 = (phase * 0.85 + i as f32 * 2.1).cos();
-                (9.5 + (s1 * 0.65 + s2 * 0.35) * 6.0).clamp(4.0, 16.0)
+                (8.5 + (s1 * 0.65 + s2 * 0.35) * 5.2).clamp(3.5, 14.0)
             } else {
-                [5.0, 9.0, 12.0, 8.0, 5.0][i]
+                [4.5, 8.0, 10.5, 7.0, 4.5][i]
             };
             let bar_col = if snap.playing {
                 pal.music_bar_fill
             } else {
                 pal.text_muted_bare
             };
-            ui.fill(bx, 34.0 - h * 0.5, 2.6, h, 1.3, bar_col);
+            ui.fill(bx, 28.0 - h * 0.5, 2.4, h, 1.2, bar_col);
         }
 
         let est = estimate_position(&snap.meta(), now);
@@ -682,97 +780,106 @@ impl IslandTabs {
         self.last_shown_media_ms = Some(shown_ms);
         let frac = timeline_progress(shown_ms, snap.duration_ms);
 
-        // Wavy seek bar hit zone 344×24 (`SC 2.5.7` direct click-to-seek)
+        // Wavy seek bar (`x = 120..310`, `cy = 71`, hit zone `190 × 22`)
         let seek_hov = ui.hit(ID_MUSIC_SEEK, SEEK_X, SEEK_Y, SEEK_W, SEEK_H);
-        let (tx, cy, tw) = (SEEK_X, 120.0, SEEK_W);
-        let wl = 20.0;
-        let amp = if animate_wave { 3.8 } else { 2.4 };
+        let (tx, cy, tw) = (SEEK_X, 71.0, SEEK_W);
+        let wl = 18.0;
+        let amp = if animate_wave { 3.2 } else { 2.0 };
         let indeterminate = snap.duration_ms == 0;
         let fw = if indeterminate { tw } else { (tw * frac).clamp(0.0, tw) };
 
-        // Unplayed remaining track (clean rounded track after the playhead thumb)
         if !indeterminate {
-            let rem_start = if fw > 0.0 { (tx + fw + 4.5).min(tx + tw) } else { tx };
+            let rem_start = if fw > 0.0 { (tx + fw + 4.0).min(tx + tw) } else { tx };
             let rem_w = (tx + tw - rem_start).max(0.0);
             if rem_w > 1.0 {
-                ui.fill(rem_start, cy - 1.5, rem_w, 3.0, 1.5, pal.bar_track);
+                ui.fill(rem_start, cy - 1.4, rem_w, 2.8, 1.4, pal.bar_track);
                 if pal.is_hc {
-                    ui.outline(rem_start, cy - 1.5, rem_w, 3.0, 1.5, 1.0, pal.bar_track_border);
+                    ui.outline(rem_start, cy - 1.4, rem_w, 2.8, 1.4, 1.0, pal.bar_track_border);
                 }
             }
         }
 
-        // Active wavy progress curve (soft glow + glossy accent wave + subtle specular top)
         if fw > 1.0 {
-            let wave_end_trim = if indeterminate { 0.0 } else { 3.0 };
+            let wave_end_trim = if indeterminate { 0.0 } else { 2.5 };
             let span = (fw - wave_end_trim).max(0.0);
             if span > 1.0 {
                 if !pal.is_hc {
-                    let glow = (pal.music_bar_fill.0, pal.music_bar_fill.1, pal.music_bar_fill.2, 0x36);
-                    ui.wave_line(tx, cy, span, amp, wl, phase, 6.4, glow);
+                    let glow = (pal.music_bar_fill.0, pal.music_bar_fill.1, pal.music_bar_fill.2, 0x38);
+                    ui.wave_line(tx, cy, span, amp, wl, phase, 5.8, glow);
                 }
-                ui.wave_line(tx, cy, span, amp, wl, phase, 3.0, pal.music_bar_fill);
+                ui.wave_line(tx, cy, span, amp, wl, phase, 2.8, pal.music_bar_fill);
                 if !pal.is_hc {
-                    ui.wave_line(tx, cy - 0.6, span, amp, wl, phase, 1.0, (255, 255, 255, 0x52));
+                    ui.wave_line(tx, cy - 0.55, span, amp, wl, phase, 0.9, (255, 255, 255, 0x55));
                 }
             }
         }
 
-        // Playhead thumb: sleek vertical pill at rest, circular knob on hover
         if !indeterminate {
             let kx = (tx + fw).clamp(tx + 2.0, tx + tw - 2.0);
             if seek_hov && snap.can_seek {
-                ui.circle(kx, cy, 6.0, pal.knob_fill);
-                ui.outline(kx - 6.0, cy - 6.0, 12.0, 12.0, 6.0, 1.5, pal.music_bar_fill);
+                ui.circle(kx, cy, 5.5, pal.knob_fill);
+                ui.outline(kx - 5.5, cy - 5.5, 11.0, 11.0, 5.5, 1.5, pal.music_bar_fill);
             } else {
-                ui.fill(kx - 1.75, cy - 6.0, 3.5, 12.0, 1.75, pal.knob_fill);
+                ui.fill(kx - 1.6, cy - 5.5, 3.2, 11.0, 1.6, pal.knob_fill);
             }
         }
 
-        // Elapsed / Total timestamps (`y = 132..148`, `cy = 140`)
+        // Elapsed / Total timestamps (`cy = 88`)
         let elapsed = format_mm_ss(shown_ms);
         let total = format_mm_ss(snap.duration_ms);
-        ui.text_mid(SEEK_X, 140.0, &elapsed, 10.5, 400, pal.text_secondary, 0.0);
-        let tot_w = ui.text_w(&total, 10.5, 400);
-        ui.text_mid(SEEK_X + SEEK_W - tot_w, 140.0, &total, 10.5, 400, pal.text_secondary, 0.0);
+        ui.text_mid(SEEK_X, 88.0, &elapsed, 9.6, 400, pal.text_muted_bare, 0.0);
+        let tot_w = ui.text_w(&total, 9.6, 400);
+        ui.text_mid(SEEK_X + SEEK_W - tot_w, 88.0, &total, 9.6, 400, pal.text_muted_bare, 0.0);
 
-        // Transport buttons (`Prev 32×32`, `Play/Pause 40×40`, `Next 32×32`)
-        for (id, x, glyph) in [
-            (ID_MUSIC_PREV, 108.0, '\u{E892}'),
-            (ID_MUSIC_NEXT, 220.0, '\u{E893}'),
+        // Minimalist BoringNotch monochrome transport controls (`cy = 112`)
+        for (id, rect, glyph) in [
+            (ID_MUSIC_PREV, MUSIC_PREV_RECT, '\u{E892}'),
+            (ID_MUSIC_NEXT, MUSIC_NEXT_RECT, '\u{E893}'),
         ] {
-            let hov = ui.hit(id, x, 164.0, 32.0, 32.0);
-            ui.circle(x + 16.0, 180.0, 16.0, if hov { pal.ctrl_hover } else { pal.ctrl_fill });
+            let [x, y, w, h] = rect;
+            let hov = ui.hit(id, x, y, w, h);
+            if hov || pal.is_hc {
+                ui.circle(x + w * 0.5, y + h * 0.5, w * 0.5, if hov { pal.ctrl_hover } else { pal.ctrl_fill });
+            }
             if pal.is_hc {
                 let bd = if hov { pal.card_hover_border } else { pal.card_border };
-                ui.outline(x, 164.0, 32.0, 32.0, 16.0, pal.border_w, bd);
+                ui.outline(x, y, w, h, w * 0.5, pal.border_w, bd);
             }
-            ui.glyph(x + 16.0, 180.0, glyph, 13.0, pal.text_primary);
+            ui.glyph(x + w * 0.5, y + h * 0.5, glyph, 13.0, pal.text_primary);
         }
-        let play_hov = ui.hit(ID_MUSIC_PLAY, 160.0, 160.0, 40.0, 40.0);
-        ui.circle(180.0, 180.0, 20.0, pal.play_fill);
-        if pal.is_hc && play_hov {
-            ui.outline(158.0, 158.0, 44.0, 44.0, 22.0, pal.border_w, pal.card_border);
+        let [px, py, pw, ph] = MUSIC_PLAY_RECT;
+        let play_hov = ui.hit(ID_MUSIC_PLAY, px, py, pw, ph);
+        let play_bg = if pal.is_hc {
+            pal.play_fill
+        } else if play_hov {
+            rgba4(COL_WHITE_18)
+        } else {
+            rgba4(COL_WHITE_10)
+        };
+        ui.circle(px + pw * 0.5, py + ph * 0.5, pw * 0.5, play_bg);
+        if !pal.is_hc {
+            ui.outline(px, py, pw, ph, pw * 0.5, 1.0, (255, 255, 255, if play_hov { 0x38 } else { 0x20 }));
+        } else if play_hov {
+            ui.outline(px - 2.0, py - 2.0, pw + 4.0, ph + 4.0, (pw + 4.0) * 0.5, pal.border_w, pal.card_border);
         }
         let play_glyph = if snap.playing { '\u{E769}' } else { '\u{E768}' };
-        ui.glyph(180.0, 180.0, play_glyph, 15.0, pal.play_ink);
+        let play_ink = if pal.is_hc { pal.play_ink } else { pal.text_primary };
+        ui.glyph(px + pw * 0.5, py + ph * 0.5, play_glyph, 15.0, play_ink);
     }
 
     fn draw_music_empty(&self, ui: &mut IslandUi<'_>, pal: &Palette) {
-        ui.circle(180.0, 62.0, 24.0, pal.card_fill);
-        ui.outline(156.0, 38.0, 48.0, 48.0, 24.0, pal.border_w, pal.card_border);
-        ui.glyph(180.0, 62.0, '\u{E8D6}', 20.0, pal.text_secondary);
+        ui.fill(2.0, 16.0, 104.0, 104.0, 16.0, pal.card_fill);
+        ui.outline(2.0, 16.0, 104.0, 104.0, 16.0, pal.border_w, pal.card_border);
+        ui.glyph(54.0, 68.0, '\u{E8D6}', 28.0, pal.text_secondary);
 
         let label = i18n::t("Nothing playing");
-        let lw = ui.text_w(label, 13.0, 600).min(340.0);
         let title_ink = if pal.is_hc { pal.text_primary } else { rgba4(COLOR_ISLAND_ASYNC_TITLE) };
-        ui.text_mid((ISLAND_CONTENT_W_DIP - lw) * 0.5, 104.0, label, 13.0, 600, title_ink, 340.0);
+        ui.text_mid(120.0, 38.0, label, 13.5, 600, title_ink, 190.0);
 
         let sub = i18n::t("No active GSMTC media session detected.");
-        let sw = ui.text_w(sub, 11.0, 400).min(340.0);
-        ui.text_mid((ISLAND_CONTENT_W_DIP - sw) * 0.5, 126.0, sub, 11.0, 400, pal.music_empty_ink, 340.0);
+        ui.text_mid(120.0, 58.0, sub, 10.5, 400, pal.music_empty_ink, 190.0);
 
-        let [bx, by, bw, bh] = ASYNC_PRIMARY_CTA_RECT_DIP;
+        let [bx, by, bw, bh] = MUSIC_CTA_RECT;
         Self::draw_cta_button(ui, ID_MUSIC_REFRESH, Rect::new(bx, by, bw, bh), i18n::t("Refresh"), false, pal);
     }
 
@@ -811,8 +918,9 @@ impl IslandTabs {
     fn draw_notifications(&mut self, ui: &mut IslandUi<'_>, pal: &Palette, reduce_motion: bool) {
         self.notif_dismiss_hits.clear();
         let snap = self.notif_snap.clone();
+        let center_x = BORING_CONTENT_W_DIP * 0.5;
         if snap.timed_out {
-            let [cx, cy, cw, ch] = ASYNC_CARD_RECT_DIP;
+            let (cx, cy, cw, ch) = (16.0, 6.0, 460.0, 88.0);
             let (bg, bd, title_ink, body_ink) = if pal.is_hc {
                 (pal.card_fill, pal.card_border, pal.text_primary, pal.text_primary)
             } else {
@@ -825,15 +933,15 @@ impl IslandTabs {
             };
             ui.fill(cx, cy, cw, ch, ISLAND_ASYNC_CARD_R_DIP, bg);
             ui.outline(cx, cy, cw, ch, ISLAND_ASYNC_CARD_R_DIP, pal.border_w, bd);
-            ui.glyph(180.0, cy + 30.0, '\u{E7BA}', 20.0, title_ink);
+            ui.glyph(center_x, cy + 22.0, '\u{E7BA}', 18.0, title_ink);
             let head = i18n::t("Notification service timed out (3 s)");
-            let hw = ui.text_w(head, 12.2, 600).min(cw - 24.0);
-            ui.text_mid(cx + (cw - hw) * 0.5, cy + 62.0, head, 12.2, 600, title_ink, cw - 24.0);
+            let hw = ui.text_w(head, 12.0, 600).min(cw - 24.0);
+            ui.text_mid(center_x - hw * 0.5, cy + 48.0, head, 12.0, 600, title_ink, cw - 24.0);
             let sub = i18n::t("WinRT listener did not reply in time. Retry or open Settings.");
-            let sw = ui.text_w(sub, 10.6, 400).min(cw - 24.0);
-            ui.text_mid(cx + (cw - sw) * 0.5, cy + 88.0, sub, 10.6, 400, body_ink, cw - 24.0);
-            let [lx, ly, lw, lh] = ASYNC_DUAL_LEFT_CTA_RECT_DIP;
-            let [rx, ry, rw, rh] = ASYNC_DUAL_RIGHT_CTA_RECT_DIP;
+            let sw = ui.text_w(sub, 10.4, 400).min(cw - 24.0);
+            ui.text_mid(center_x - sw * 0.5, cy + 68.0, sub, 10.4, 400, body_ink, cw - 24.0);
+            let [lx, ly, lw, lh] = NOTIF_RETRY_RECT;
+            let [rx, ry, rw, rh] = NOTIF_TO_SETTINGS_RECT;
             Self::draw_retry_cta(ui, ID_NOTIF_RETRY, Rect::new(lx, ly, lw, lh), i18n::t("Retry"), pal);
             Self::draw_cta_button(ui, ID_NOTIF_SETTINGS, Rect::new(rx, ry, rw, rh), i18n::t("Notification Settings…"), false, pal);
             self.notif_scroll = 0.0;
@@ -853,14 +961,14 @@ impl IslandTabs {
                         rgba4(COLOR_ISLAND_UNAVAIL_BODY),
                     )
                 };
-                ui.fill(8.0, 16.0, 344.0, 112.0, ISLAND_ASYNC_CARD_R_DIP, bg);
-                ui.outline(8.0, 16.0, 344.0, 112.0, ISLAND_ASYNC_CARD_R_DIP, pal.border_w, bd);
+                ui.fill(16.0, 6.0, 460.0, 88.0, ISLAND_ASYNC_CARD_R_DIP, bg);
+                ui.outline(16.0, 6.0, 460.0, 88.0, ISLAND_ASYNC_CARD_R_DIP, pal.border_w, bd);
                 let (glyph, gcol) = if denied {
                     ('\u{ED1A}', pal.denied_icon)
                 } else {
                     ('\u{E946}', body_ink)
                 };
-                ui.glyph(180.0, 44.0, glyph, 20.0, gcol);
+                ui.glyph(center_x, 28.0, glyph, 18.0, gcol);
 
                 let (title, sub) = if denied {
                     (
@@ -873,126 +981,83 @@ impl IslandTabs {
                         i18n::t("Unpackaged Win32 build runs with 0 background polling."),
                     )
                 };
-                let tw = ui.text_w(title, 12.2, 600).min(324.0);
-                ui.text_mid((ISLAND_CONTENT_W_DIP - tw) * 0.5, 76.0, title, 12.2, 600, title_ink, 324.0);
-                let sw = ui.text_w(sub, 10.5, 400).min(324.0);
-                ui.text_mid((ISLAND_CONTENT_W_DIP - sw) * 0.5, 100.0, sub, 10.5, 400, body_ink, 324.0);
+                let tw = ui.text_w(title, 12.0, 600).min(436.0);
+                ui.text_mid(center_x - tw * 0.5, 54.0, title, 12.0, 600, title_ink, 436.0);
+                let sw = ui.text_w(sub, 10.4, 400).min(436.0);
+                ui.text_mid(center_x - sw * 0.5, 74.0, sub, 10.4, 400, body_ink, 436.0);
 
-                Self::draw_cta_button(
-                    ui,
-                    ID_NOTIF_SETTINGS,
-                    Rect::new(10.0, 140.0, 160.0, 28.0),
-                    i18n::t("Notification Settings…"),
-                    true,
-                    pal,
-                );
-                Self::draw_cta_button(
-                    ui,
-                    ID_NOTIF_CENTER,
-                    Rect::new(178.0, 140.0, 172.0, 28.0),
-                    i18n::t("Open Notification Center"),
-                    false,
-                    pal,
-                );
+                let [sx, sy, swb, shb] = NOTIF_SETTINGS_RECT;
+                let [cx, cy, cwb, chb] = NOTIF_CENTER_RECT;
+                Self::draw_cta_button(ui, ID_NOTIF_SETTINGS, Rect::new(sx, sy, swb, shb), i18n::t("Notification Settings…"), true, pal);
+                Self::draw_cta_button(ui, ID_NOTIF_CENTER, Rect::new(cx, cy, cwb, chb), i18n::t("Open Notification Center"), false, pal);
                 self.notif_scroll = 0.0;
                 self.notif_max_scroll = 0.0;
             }
             NotifAccessState::Pending => {
-                Self::draw_skeleton_block(ui, 8.0, 18.0, 344.0, 46.0, pal, reduce_motion);
-                Self::draw_skeleton_block(ui, 8.0, 74.0, 344.0, 46.0, pal, reduce_motion);
-                Self::draw_spinner(ui, 180.0, 148.0, pal, reduce_motion);
+                Self::draw_skeleton_block(ui, 8.0, 8.0, 476.0, 40.0, pal, reduce_motion);
+                Self::draw_skeleton_block(ui, 8.0, 56.0, 476.0, 40.0, pal, reduce_motion);
+                Self::draw_spinner(ui, center_x - 74.0, 116.0, pal, reduce_motion);
                 let msg = i18n::t("Loading notifications…");
-                let mw = ui.text_w(msg, 12.0, 500).min(340.0);
                 let ink = if pal.is_hc { pal.text_primary } else { rgba4(COLOR_ISLAND_ASYNC_MUTED) };
-                ui.text_mid(
-                    (ISLAND_CONTENT_W_DIP - mw) * 0.5,
-                    178.0,
-                    msg,
-                    12.0,
-                    500,
-                    ink,
-                    340.0,
-                );
+                ui.text_mid(center_x - 54.0, 116.0, msg, 11.5, 500, ink, 260.0);
                 self.notif_scroll = 0.0;
                 self.notif_max_scroll = 0.0;
             }
             NotifAccessState::Unspecified => {
-                ui.circle(180.0, 68.0, 24.0, pal.card_fill);
-                ui.outline(156.0, 44.0, 48.0, 48.0, 24.0, pal.border_w, pal.card_border);
-                ui.glyph(180.0, 68.0, '\u{E946}', 20.0, pal.denied_icon);
+                ui.circle(center_x, 34.0, 20.0, pal.card_fill);
+                ui.outline(center_x - 20.0, 14.0, 40.0, 40.0, 20.0, pal.border_w, pal.card_border);
+                ui.glyph(center_x, 34.0, '\u{E946}', 18.0, pal.denied_icon);
                 let head = i18n::t("Notifications");
-                let hw = ui.text_w(head, 12.2, 600).min(340.0);
-                ui.text_mid((ISLAND_CONTENT_W_DIP - hw) * 0.5, 105.0, head, 12.2, 600, pal.text_primary, 340.0);
+                let hw = ui.text_w(head, 12.0, 600).min(400.0);
+                ui.text_mid(center_x - hw * 0.5, 68.0, head, 12.0, 600, pal.text_primary, 400.0);
                 let sub = i18n::t("Unavailable");
-                let sw = ui.text_w(sub, 11.0, 400).min(340.0);
-                ui.text_mid((ISLAND_CONTENT_W_DIP - sw) * 0.5, 122.0, sub, 11.0, 400, pal.text_secondary, 340.0);
-                Self::draw_cta_button(
-                    ui,
-                    ID_NOTIF_CENTER,
-                    Rect::new(94.0, 140.0, 172.0, 28.0),
-                    i18n::t("Open Notification Center"),
-                    false,
-                    pal,
-                );
+                let sw = ui.text_w(sub, 10.6, 400).min(400.0);
+                ui.text_mid(center_x - sw * 0.5, 86.0, sub, 10.6, 400, pal.text_secondary, 400.0);
+                let [ux, uy, uw, uh] = NOTIF_UNSPEC_CENTER_RECT;
+                Self::draw_cta_button(ui, ID_NOTIF_CENTER, Rect::new(ux, uy, uw, uh), i18n::t("Open Notification Center"), false, pal);
                 self.notif_scroll = 0.0;
                 self.notif_max_scroll = 0.0;
             }
             NotifAccessState::Allowed if snap.store.is_empty() => {
-                ui.circle(180.0, 86.0, 26.0, pal.card_fill);
-                ui.outline(154.0, 60.0, 52.0, 52.0, 26.0, pal.border_w, pal.card_border);
-                ui.glyph(180.0, 86.0, '\u{EA8F}', 20.0, pal.text_secondary);
+                ui.circle(center_x, 48.0, 22.0, pal.card_fill);
+                ui.outline(center_x - 22.0, 26.0, 44.0, 44.0, 22.0, pal.border_w, pal.card_border);
+                ui.glyph(center_x, 48.0, '\u{EA8F}', 18.0, pal.text_secondary);
                 let msg = i18n::t("No notifications");
-                let mw = ui.text_w(msg, 13.0, 600).min(340.0);
-                ui.text_mid(
-                    (ISLAND_CONTENT_W_DIP - mw) * 0.5,
-                    130.0,
-                    msg,
-                    13.0,
-                    600,
-                    pal.text_secondary,
-                    340.0,
-                );
+                let mw = ui.text_w(msg, 12.5, 600).min(400.0);
+                ui.text_mid(center_x - mw * 0.5, 88.0, msg, 12.5, 600, pal.text_secondary, 400.0);
                 self.notif_scroll = 0.0;
                 self.notif_max_scroll = 0.0;
             }
             NotifAccessState::Allowed => {
                 let head = i18n::t("Notifications");
-                let hw = ui.text_mid(4.0, 14.0, head, 12.0, 600, pal.text_primary, 200.0);
+                let hw = ui.text_mid(2.0, 12.0, head, 12.0, 600, pal.text_primary, 200.0);
                 let count_str = snap.store.len().to_string();
                 let cw = ui.text_w(&count_str, 10.0, 600);
                 let pill_w = (cw + 12.0).max(20.0);
-                let pill_x = (4.0 + hw + 8.0).max(92.0);
-                ui.fill(pill_x, 6.0, pill_w, 16.0, 8.0, pal.count_pill);
+                let pill_x = (2.0 + hw + 8.0).max(90.0);
+                ui.fill(pill_x, 4.0, pill_w, 16.0, 8.0, pal.count_pill);
                 if pal.is_hc {
-                    ui.outline(pill_x, 6.0, pill_w, 16.0, 8.0, 1.0, pal.card_border);
+                    ui.outline(pill_x, 4.0, pill_w, 16.0, 8.0, 1.0, pal.card_border);
                 }
-                ui.text_mid(pill_x + (pill_w - cw) * 0.5, 14.0, &count_str, 10.0, 600, pal.text_primary, 0.0);
+                ui.text_mid(pill_x + (pill_w - cw) * 0.5, 12.0, &count_str, 10.0, 600, pal.text_primary, 0.0);
 
-                let clr_rect = Rect::new(282.0, 2.0, 68.0, 24.0);
-                let clr_hov = ui.hit(ID_NOTIF_CLEAR, clr_rect.x, clr_rect.y, clr_rect.w, clr_rect.h);
+                let [clx, cly, clw_r, clh_r] = NOTIF_CLEAR_RECT;
+                let clr_hov = ui.hit(ID_NOTIF_CLEAR, clx, cly, clw_r, clh_r);
                 if clr_hov {
-                    ui.fill(clr_rect.x, clr_rect.y, clr_rect.w, clr_rect.h, 6.0, pal.card_fill);
+                    ui.fill(clx, cly, clw_r, clh_r, 6.0, pal.card_fill);
                 }
                 let clr_lbl = i18n::t("Clear all");
-                let clw = ui.text_w(clr_lbl, 10.8, 500).min(64.0);
-                ui.text_mid(
-                    clr_rect.x + (clr_rect.w - clw) * 0.5,
-                    14.0,
-                    clr_lbl,
-                    10.8,
-                    500,
-                    pal.away_ink,
-                    64.0,
-                );
+                let clw = ui.text_w(clr_lbl, 10.5, 500).min(64.0);
+                ui.text_mid(clx + (clw_r - clw) * 0.5, 12.0, clr_lbl, 10.5, 500, pal.away_ink, 64.0);
 
                 let groups = snap.store.grouped();
                 let mut total_h = 0.0f32;
                 for (gi, (_, items)) in groups.iter().enumerate() {
                     if gi > 0 {
-                        total_h += 8.0;
+                        total_h += 6.0;
                     }
-                    total_h += 20.0; // 16 header + 4 gap
-                    total_h += items.len() as f32 * (NOTIF_CARD_H + 6.0) - 6.0;
+                    total_h += 18.0;
+                    total_h += items.len() as f32 * (NOTIF_CARD_H + 5.0) - 5.0;
                 }
                 self.notif_max_scroll = (total_h - NOTIF_LIST_H).max(0.0);
                 self.notif_scroll = self.notif_scroll.clamp(0.0, self.notif_max_scroll);
@@ -1004,33 +1069,33 @@ impl IslandTabs {
                     let mut y = NOTIF_LIST_Y - scroll;
                     for (gi, (app, items)) in groups.iter().enumerate() {
                         if gi > 0 {
-                            y += 8.0;
+                            y += 6.0;
                         }
-                        if y + 16.0 >= NOTIF_LIST_Y && y <= ISLAND_CONTENT_H_DIP {
-                            lui.glyph(10.0, y + 8.0, '\u{EA8F}', 9.5, pal.cpu_bar);
-                            lui.text_mid(20.0, y + 8.0, app, 10.2, 600, pal.text_secondary, 290.0);
+                        if y + 16.0 >= NOTIF_LIST_Y && y <= BORING_CONTENT_H_DIP {
+                            lui.glyph(8.0, y + 7.0, '\u{EA8F}', 9.0, pal.cpu_bar);
+                            lui.text_mid(18.0, y + 7.0, app, 10.0, 600, pal.text_secondary, 420.0);
                             let gc = items.len().to_string();
-                            let gcw = lui.text_w(&gc, 9.8, 400);
-                            lui.text_mid(346.0 - gcw, y + 8.0, &gc, 9.8, 400, pal.text_muted_bare, 0.0);
+                            let gcw = lui.text_w(&gc, 9.6, 400);
+                            lui.text_mid(NOTIF_LIST_W - 6.0 - gcw, y + 7.0, &gc, 9.6, 400, pal.text_muted_bare, 0.0);
                         }
-                        y += 20.0;
+                        y += 18.0;
                         for (ii, item) in items.iter().enumerate() {
                             let card_y = y;
-                            if card_y + NOTIF_CARD_H >= NOTIF_LIST_Y && card_y <= ISLAND_CONTENT_H_DIP {
+                            if card_y + NOTIF_CARD_H >= NOTIF_LIST_Y && card_y <= BORING_CONTENT_H_DIP {
                                 lui.fill(0.0, card_y, NOTIF_LIST_W, NOTIF_CARD_H, 10.0, pal.card_fill);
                                 lui.outline(0.0, card_y, NOTIF_LIST_W, NOTIF_CARD_H, 10.0, pal.border_w, pal.notif_card_border);
 
                                 let age = format_rel_time(now_ms, item.at_ms);
-                                let age_w = lui.text_w(&age, 10.0, 400);
-                                lui.text_mid(310.0 - age_w, card_y + 15.0, &age, 10.0, 400, pal.text_card_muted, 0.0);
-                                let title_max = (310.0 - age_w - 18.0).max(40.0);
-                                lui.text_mid(12.0, card_y + 15.0, &item.title, 11.5, 600, pal.text_primary, title_max);
+                                let age_w = lui.text_w(&age, 9.8, 400);
+                                lui.text_mid(442.0 - age_w, card_y + 14.0, &age, 9.8, 400, pal.text_card_muted, 0.0);
+                                let title_max = (442.0 - age_w - 18.0).max(60.0);
+                                lui.text_mid(12.0, card_y + 14.0, &item.title, 11.2, 600, pal.text_primary, title_max);
                                 if !item.body.is_empty() {
                                     let one_line = item.body.replace('\n', " ");
-                                    lui.text_mid(12.0, card_y + 30.5, &one_line, 10.5, 400, pal.text_card_secondary, 298.0);
+                                    lui.text_mid(12.0, card_y + 29.0, &one_line, 10.2, 400, pal.text_card_secondary, 428.0);
                                 }
 
-                                let dx = 318.0;
+                                let dx = 450.0;
                                 let dy = card_y + (NOTIF_CARD_H - 24.0) * 0.5;
                                 let spot_id = ID_NOTIF_DISMISS_BASE.saturating_add(item.id);
                                 let dhov = lui.hit(spot_id, dx, dy, 24.0, 24.0);
@@ -1038,27 +1103,26 @@ impl IslandTabs {
                                 if pal.is_hc {
                                     lui.outline(dx, dy, 24.0, 24.0, 6.0, 1.0, pal.card_border);
                                 }
-                                lui.glyph(dx + 12.0, dy + 12.0, '\u{E711}', 9.5, pal.text_card_secondary);
+                                lui.glyph(dx + 12.0, dy + 12.0, '\u{E711}', 9.2, pal.text_card_secondary);
 
                                 let top = dy.max(NOTIF_LIST_Y);
-                                let bot = (dy + 24.0).min(ISLAND_CONTENT_H_DIP);
+                                let bot = (dy + 24.0).min(BORING_CONTENT_H_DIP);
                                 if bot > top {
                                     dismiss_hits.push((item.id, Rect::new(dx, top, 24.0, bot - top)));
                                 }
                             }
-                            y += NOTIF_CARD_H + if ii + 1 < items.len() { 6.0 } else { 0.0 };
+                            y += NOTIF_CARD_H + if ii + 1 < items.len() { 5.0 } else { 0.0 };
                         }
                     }
                 });
                 self.notif_dismiss_hits = dismiss_hits;
 
-                // Thin scrollbar (`(355, 34, 4, 182)`, `r = 2`)
                 if self.notif_max_scroll > 0.0 {
-                    ui.fill(355.0, 34.0, 4.0, 182.0, 2.0, pal.scroll_track);
-                    let thumb_h = ((NOTIF_LIST_H / total_h) * 182.0).clamp(24.0, 182.0);
+                    ui.fill(487.0, 28.0, 4.0, 106.0, 2.0, pal.scroll_track);
+                    let thumb_h = ((NOTIF_LIST_H / total_h) * 106.0).clamp(20.0, 106.0);
                     let frac = (self.notif_scroll / self.notif_max_scroll).clamp(0.0, 1.0);
-                    let thumb_y = 34.0 + frac * (182.0 - thumb_h);
-                    ui.fill(355.0, thumb_y, 4.0, thumb_h, 2.0, pal.scroll_thumb);
+                    let thumb_y = 28.0 + frac * (106.0 - thumb_h);
+                    ui.fill(487.0, thumb_y, 4.0, thumb_h, 2.0, pal.scroll_thumb);
                 }
             }
         }
@@ -1067,7 +1131,7 @@ impl IslandTabs {
     fn draw_calendar(&mut self, ui: &mut IslandUi<'_>, pal: &Palette) {
         let (ty, tm, td) = fly_cal::today();
         let lang = i18n::lang();
-        let title = match lang {
+        let month_name = match lang {
             Lang::ZhCn => format!("{}年{}月", self.cal_year, self.cal_month),
             Lang::Id => format!(
                 "{} {}",
@@ -1081,39 +1145,73 @@ impl IslandTabs {
             ),
         };
         let away = (self.cal_year, self.cal_month) != (ty, tm);
-        let tw = ui.text_w(&title, 13.0, 600);
-        self.cal_title_w = (tw + 12.0).min(280.0);
-        let title_hov = ui.hit(ID_CAL_TITLE, 6.0, 0.0, self.cal_title_w, CAL_HEADER_H);
+        let tw = ui.text_w(&month_name, 12.2, 600);
+        self.cal_title_w = (tw + 10.0).min(114.0);
+        let title_hov = ui.hit(ID_CAL_TITLE, 0.0, 2.0, self.cal_title_w, CAL_HEADER_H);
         if away {
             let bg = if title_hov { pal.cta_secondary_fill } else { pal.card_fill };
-            ui.fill(6.0, 0.0, self.cal_title_w, CAL_HEADER_H, 6.0, bg);
+            ui.fill(0.0, 2.0, self.cal_title_w, CAL_HEADER_H, 6.0, bg);
             if pal.is_hc {
-                ui.outline(6.0, 0.0, self.cal_title_w, CAL_HEADER_H, 6.0, 1.0, pal.card_border);
+                ui.outline(0.0, 2.0, self.cal_title_w, CAL_HEADER_H, 6.0, 1.0, pal.card_border);
             }
         }
         ui.text_mid(
-            12.0,
-            12.0,
-            &title,
-            13.0,
+            4.0,
+            14.0,
+            &month_name,
+            12.2,
             600,
             if away { pal.away_ink } else { pal.text_primary },
-            268.0,
+            110.0,
         );
 
-        for (id, x, glyph) in [
-            (ID_CAL_PREV, 296.0, '\u{E76B}'),
-            (ID_CAL_NEXT, 324.0, '\u{E76C}'),
+        for (id, rect, glyph) in [
+            (ID_CAL_PREV, CAL_PREV_RECT, '\u{E76B}'),
+            (ID_CAL_NEXT, CAL_NEXT_RECT, '\u{E76C}'),
         ] {
-            let hov = ui.hit(id, x, 0.0, 24.0, 24.0);
-            ui.fill(x, 0.0, 24.0, 24.0, 6.0, if hov { pal.cta_secondary_fill } else { pal.card_fill });
+            let [x, y, w, h] = rect;
+            let hov = ui.hit(id, x, y, w, h);
+            ui.fill(x, y, w, h, 6.0, if hov { pal.cta_secondary_fill } else { pal.card_fill });
             if pal.is_hc {
-                ui.outline(x, 0.0, 24.0, 24.0, 6.0, 1.0, pal.card_border);
+                ui.outline(x, y, w, h, 6.0, 1.0, pal.card_border);
             }
-            ui.glyph(x + 12.0, 12.0, glyph, 10.0, pal.text_primary);
+            ui.glyph(x + w * 0.5, y + h * 0.5, glyph, 9.5, pal.text_primary);
         }
 
-        // Weekday headers (`y = 24..42`, `cy = 33`)
+        // Left hero today card (`0..170, y = 32..100`)
+        ui.fill(0.0, 32.0, 170.0, 68.0, 12.0, pal.card_fill);
+        ui.outline(0.0, 32.0, 170.0, 68.0, 12.0, pal.border_w, pal.card_border);
+        let day_s = td.to_string();
+        ui.text_mid(14.0, 66.0, &day_s, 28.0, 700, pal.today_fill, 54.0);
+        let wd_idx = weekday(ty, tm, td).rem_euclid(7) as usize;
+        let wd_full = match lang {
+            Lang::ZhCn => ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"][wd_idx],
+            Lang::Id => ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"][wd_idx],
+            Lang::En => ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][wd_idx],
+        };
+        let today_mon = match lang {
+            Lang::ZhCn => format!("{ty}年{tm}月"),
+            Lang::Id => format!("{} {ty}", fly_cal::MONTHS_ID[(tm.clamp(1, 12) - 1) as usize]),
+            Lang::En => format!("{} {ty}", fly_cal::MONTHS[(tm.clamp(1, 12) - 1) as usize]),
+        };
+        ui.text_mid(62.0, 56.0, wd_full, 12.0, 600, pal.text_primary, 100.0);
+        ui.text_mid(62.0, 76.0, &today_mon, 10.5, 400, pal.text_secondary, 100.0);
+
+        // Date & Time Settings footer pill (`0..170, y = 108..134`)
+        let [fx, fy, fw, fh] = CAL_SETTINGS_RECT;
+        let foot_hov = ui.hit(ID_CAL_SETTINGS, fx, fy, fw, fh);
+        let foot_bg = if foot_hov { pal.card_hover } else { pal.dim_fill };
+        ui.fill(fx, fy, fw, fh, 7.0, foot_bg);
+        if pal.is_hc {
+            ui.outline(fx, fy, fw, fh, 7.0, 1.0, pal.card_border);
+        }
+        ui.text_mid(fx + 10.0, fy + fh * 0.5, i18n::t("Date & Time Settings…"), 10.2, 500, pal.text_primary, fw - 26.0);
+        ui.glyph(fx + fw - 12.0, fy + fh * 0.5, '\u{E76C}', 8.8, pal.text_secondary);
+
+        // Subtle vertical separator between hero and month grid
+        ui.fill(CAL_LEFT_W + 6.0, 6.0, 1.0, 124.0, 0.0, pal.divider);
+
+        // Right 6×7 compact month grid (`x = 188..492`)
         let heads = match lang {
             Lang::ZhCn => ["日", "一", "二", "三", "四", "五", "六"],
             Lang::Id => ["M", "S", "S", "R", "K", "J", "S"],
@@ -1122,12 +1220,11 @@ impl IslandTabs {
         let order = weekday_order(self.cal_week_start);
         for (col, &wd_idx) in order.iter().enumerate() {
             let label = heads[wd_idx];
-            let cw = ui.text_w(label, 10.5, 600);
+            let cw = ui.text_w(label, 9.6, 600);
             let cx = CAL_INSET_X + col as f32 * CAL_CELL_W + CAL_CELL_W * 0.5;
-            ui.text_mid(cx - cw * 0.5, 33.0, label, 10.5, 600, pal.text_muted_bare, 0.0);
+            ui.text_mid(cx - cw * 0.5, 9.0, label, 9.6, 600, pal.text_muted_bare, 0.0);
         }
 
-        // Fixed `6×7` (`42` cells) grid (`y = 42..186`)
         let cells = build_month_grid(self.cal_year, self.cal_month, (ty, tm, td), self.cal_week_start);
         for (idx, cell) in cells.iter().enumerate() {
             let col = (idx % 7) as f32;
@@ -1135,7 +1232,7 @@ impl IslandTabs {
             let cx = CAL_INSET_X + col * CAL_CELL_W + CAL_CELL_W * 0.5;
             let cy = CAL_GRID_Y + row * CAL_ROW_H + CAL_ROW_H * 0.5;
             if cell.is_today {
-                ui.circle(cx, cy, 10.5, pal.today_fill);
+                ui.circle(cx, cy, 8.8, pal.today_fill);
             }
             let (ink, weight) = if cell.is_today {
                 (pal.today_ink, 600)
@@ -1147,28 +1244,9 @@ impl IslandTabs {
                 (pal.text_primary, if pal.is_hc { 500 } else { 400 })
             };
             let s = cell.day.to_string();
-            let sw = ui.text_w(&s, 11.5, weight);
-            ui.text_mid(cx - sw * 0.5, cy, &s, 11.5, weight, ink, 0.0);
+            let sw = ui.text_w(&s, 10.6, weight);
+            ui.text_mid(cx - sw * 0.5, cy, &s, 10.6, weight, ink, 0.0);
         }
-
-        // Divider + single footer (`Date & Time Settings…`; legacy Notifications row removed)
-        ui.fill(12.0, CAL_DIVIDER_Y, 336.0, 1.0, 0.0, pal.divider);
-        let foot_hov = ui.hit(ID_CAL_SETTINGS, 4.0, CAL_FOOTER_Y, 352.0, CAL_FOOTER_H);
-        let foot_bg = if foot_hov { pal.card_fill } else { pal.dim_fill };
-        ui.fill(4.0, CAL_FOOTER_Y, 352.0, CAL_FOOTER_H, 6.0, foot_bg);
-        if pal.is_hc {
-            ui.outline(4.0, CAL_FOOTER_Y, 352.0, CAL_FOOTER_H, 6.0, 1.0, pal.card_border);
-        }
-        ui.text_mid(
-            12.0,
-            208.0,
-            i18n::t("Date & Time Settings…"),
-            11.0,
-            400,
-            pal.text_primary,
-            320.0,
-        );
-        ui.glyph(344.0, 208.0, '\u{E76C}', 9.5, pal.text_secondary);
     }
 
     fn resolve_bar_color(tier: BarColorTier, nominal: Rgba, pal: &Palette) -> Option<Rgba> {
@@ -1197,8 +1275,8 @@ impl IslandTabs {
         just_clicked: bool,
         pal: &Palette,
     ) {
-        let w = ISLAND_HWMON_CARD_W_DIP;
-        let h = ISLAND_HWMON_CARD_H_DIP;
+        let w = HWMON_CARD_W;
+        let h = HWMON_CARD_H;
         let hov = clickable && ui.hit(ID_HWMON_DISK, x, y, w, h);
         let bg = if hov || just_clicked {
             pal.card_hover
@@ -1219,24 +1297,23 @@ impl IslandTabs {
         let bar_col = Self::resolve_bar_color(tier, nominal, pal);
         let icon_col = bar_col.unwrap_or(pal.na_ink);
 
-        ui.glyph(x + 18.0, y + 20.0, glyph, 11.5, icon_col);
-        ui.text_mid(x + 29.0, y + 20.0, label, 11.5, 600, pal.text_card_secondary, 110.0);
+        ui.glyph(x + 15.0, y + 18.0, glyph, 11.0, icon_col);
+        ui.text_mid(x + 25.0, y + 18.0, label, 11.0, 600, pal.text_card_secondary, 66.0);
 
         if clickable {
-            ui.fill(x + 145.0, y + 10.0, 20.0, 20.0, 5.0, pal.card_fill);
+            ui.fill(x + 91.0, y + 9.0, 18.0, 18.0, 5.0, pal.card_fill);
             let sw_col = if hov || just_clicked {
                 pal.disk_bar
             } else {
                 pal.text_card_secondary
             };
-            ui.glyph(x + 155.0, y + 20.0, '\u{E8AB}', 10.5, sw_col);
+            ui.glyph(x + 100.0, y + 18.0, '\u{E8AB}', 9.5, sw_col);
         }
 
         let hero_col = if hero_na { pal.na_ink } else { pal.text_primary };
-        ui.text_mid(x + 12.0, y + 44.5, hero, 22.0, 600, hero_col, 151.0);
-        ui.text_mid(x + 12.0, y + 68.0, sub, 11.0, 400, pal.text_card_muted, 151.0);
+        ui.text_mid(x + 10.0, y + 48.0, hero, 20.5, 600, hero_col, 97.0);
+        ui.text_mid(x + 10.0, y + 73.0, sub, 9.8, 400, pal.text_card_muted, 97.0);
 
-        // Progress bar `(12, 79, 151, 6)`, `r = 3`
         ui.fill(x + HWMON_BAR_X, y + HWMON_BAR_Y, HWMON_BAR_W, HWMON_BAR_H, HWMON_BAR_R, pal.bar_track);
         ui.outline(
             x + HWMON_BAR_X,
@@ -1255,52 +1332,48 @@ impl IslandTabs {
         }
 
         if let Some(hint_text) = hint {
-            ui.text_mid(x + 12.0, y + 95.5, hint_text, 9.5, 400, pal.text_card_muted, 151.0);
+            ui.text_mid(x + 10.0, y + 108.0, hint_text, 8.8, 400, pal.text_card_muted, 97.0);
         }
     }
 
     fn draw_hwmon(&self, ui: &mut IslandUi<'_>, pal: &Palette, reduce_motion: bool) {
-        let step_x = ISLAND_HWMON_CARD_W_DIP + ISLAND_HWMON_GRID_GAP_DIP; // 185.0
-        let step_y = ISLAND_HWMON_CARD_H_DIP + ISLAND_HWMON_GRID_GAP_DIP; // 115.0
+        let step_x = HWMON_CARD_W + HWMON_CARD_GAP; // 125.0
         let snap = &self.hwmon_snap;
         let hw_status = self.hwmon.status();
 
-        // M-D4 Panel 4A: initial 2x2 skeleton before first sample arrives
         if hw_status == HwMonStatus::Loading && snap.cpu_pct.is_none() && snap.ram_total_bytes == 0 {
-            for &(x, y) in &[(0.0, 0.0), (step_x, 0.0), (0.0, step_y), (step_x, step_y)] {
-                ui.fill(x, y, ISLAND_HWMON_CARD_W_DIP, ISLAND_HWMON_CARD_H_DIP, HWMON_CARD_R, pal.card_fill);
-                ui.outline(x, y, ISLAND_HWMON_CARD_W_DIP, ISLAND_HWMON_CARD_H_DIP, HWMON_CARD_R, pal.border_w, pal.card_border);
-                Self::draw_skeleton_block(ui, x + 12.0, y + 12.0, 68.0, 14.0, pal, reduce_motion);
-                Self::draw_skeleton_block(ui, x + 12.0, y + 36.0, 88.0, 22.0, pal, reduce_motion);
-                Self::draw_skeleton_block(ui, x + 12.0, y + 76.0, 151.0, 8.0, pal, reduce_motion);
+            for i in 0..4usize {
+                let x = i as f32 * step_x;
+                ui.fill(x, HWMON_CARD_Y, HWMON_CARD_W, HWMON_CARD_H, HWMON_CARD_R, pal.card_fill);
+                ui.outline(x, HWMON_CARD_Y, HWMON_CARD_W, HWMON_CARD_H, HWMON_CARD_R, pal.border_w, pal.card_border);
+                Self::draw_skeleton_block(ui, x + 10.0, HWMON_CARD_Y + 12.0, 52.0, 12.0, pal, reduce_motion);
+                Self::draw_skeleton_block(ui, x + 10.0, HWMON_CARD_Y + 38.0, 68.0, 20.0, pal, reduce_motion);
+                Self::draw_skeleton_block(ui, x + 10.0, HWMON_CARD_Y + 86.0, 97.0, 8.0, pal, reduce_motion);
             }
-            Self::draw_spinner(ui, 180.0, 108.0, pal, reduce_motion);
+            Self::draw_spinner(ui, BORING_CONTENT_W_DIP * 0.5, 68.0, pal, reduce_motion);
             return;
         }
 
-        // TL — CPU
         let (cpu_hero, cpu_na) = match snap.cpu_pct.filter(|v| v.is_finite()) {
             Some(p) => (format!("{}%", p.clamp(0.0, 100.0).round() as u8), false),
             None => ("N/A".to_string(), true),
         };
         let cpu_sub = format_temp_c(snap.cpu_temp_c);
         Self::draw_hwmon_card(
-            ui, 0.0, 0.0, '\u{E950}', "CPU", &cpu_hero, cpu_na, &cpu_sub,
+            ui, 0.0, HWMON_CARD_Y, '\u{E950}', "CPU", &cpu_hero, cpu_na, &cpu_sub,
             snap.cpu_pct, pal.cpu_bar, None, false, false, pal,
         );
 
-        // TR — GPU
         let (gpu_hero, gpu_na) = match snap.gpu_pct.filter(|v| v.is_finite()) {
             Some(p) => (format!("{}%", p.clamp(0.0, 100.0).round() as u8), false),
             None => ("N/A".to_string(), true),
         };
         let gpu_sub = format_temp_c(snap.gpu_temp_c);
         Self::draw_hwmon_card(
-            ui, step_x, 0.0, '\u{E7F4}', "GPU", &gpu_hero, gpu_na, &gpu_sub,
+            ui, step_x, HWMON_CARD_Y, '\u{E7F4}', "GPU", &gpu_hero, gpu_na, &gpu_sub,
             snap.gpu_pct, pal.gpu_bar, None, false, false, pal,
         );
 
-        // BL — RAM
         let (ram_hero, ram_sub, ram_opt) = if snap.ram_total_bytes > 0 {
             let p = ram_pct(snap.ram_used_bytes, snap.ram_total_bytes);
             let frac_pct = usage_frac(snap.ram_used_bytes, snap.ram_total_bytes) * 100.0;
@@ -1313,11 +1386,10 @@ impl IslandTabs {
             ("0%".to_string(), "N/A".to_string(), None)
         };
         Self::draw_hwmon_card(
-            ui, 0.0, step_y, '\u{E964}', "RAM", &ram_hero, ram_opt.is_none(), &ram_sub,
+            ui, step_x * 2.0, HWMON_CARD_Y, '\u{E964}', "RAM", &ram_hero, ram_opt.is_none(), &ram_sub,
             ram_opt, pal.ram_bar, None, false, false, pal,
         );
 
-        // BR — Disk (click cycles `C: -> D: -> ...` when `drives.len() >= 2`)
         let can_cycle = self.drives.can_cycle();
         match self.drives.active() {
             Some(d) => {
@@ -1336,22 +1408,21 @@ impl IslandTabs {
                 };
                 let hint = can_cycle.then(|| i18n::t("Click to switch drive"));
                 Self::draw_hwmon_card(
-                    ui, step_x, step_y, '\u{EDA2}', &title, &hero, na, &sub,
+                    ui, step_x * 3.0, HWMON_CARD_Y, '\u{EDA2}', &title, &hero, na, &sub,
                     pct_opt, pal.disk_bar, hint, can_cycle, self.disk_just_clicked, pal,
                 );
             }
             None => {
                 Self::draw_hwmon_card(
-                    ui, step_x, step_y, '\u{EDA2}', "Disk --", "N/A", true,
+                    ui, step_x * 3.0, HWMON_CARD_Y, '\u{EDA2}', "Disk --", "N/A", true,
                     i18n::t("No drives"), None, pal.disk_bar, None, false, false, pal,
                 );
             }
         }
 
-        // M-D4 Panel 4C: inline WMI timeout strip leaving Disk card click fully interactive
         if hw_status == HwMonStatus::TimedOut {
-            let [bx, by, bw, bh] = ASYNC_HWMON_BANNER_RECT_DIP;
-            let [rx, ry, rw, rh] = ASYNC_HWMON_RETRY_RECT_DIP;
+            let [bx, by, bw, bh] = HWMON_TIMEOUT_BANNER_RECT;
+            let [rx, ry, rw, rh] = HWMON_TIMEOUT_RETRY_RECT;
             let (bg, bd, title_ink) = if pal.is_hc {
                 (pal.card_fill, pal.card_border, pal.text_primary)
             } else {
@@ -1363,12 +1434,12 @@ impl IslandTabs {
             };
             ui.fill(bx, by, bw, bh, 8.0, bg);
             ui.outline(bx, by, bw, bh, 8.0, pal.border_w, bd);
-            ui.glyph(bx + 14.0, by + bh * 0.5, '\u{E7BA}', 11.5, title_ink);
+            ui.glyph(bx + 14.0, by + bh * 0.5, '\u{E7BA}', 11.0, title_ink);
             ui.text_mid(
                 bx + 26.0,
                 by + bh * 0.5,
                 i18n::t("WMI query timed out (3 s)"),
-                10.5,
+                10.2,
                 600,
                 title_ink,
                 rx - bx - 34.0,
@@ -1380,8 +1451,12 @@ impl IslandTabs {
     fn hit_id_at(&self, tab: IslandTabId, x: f32, y: f32) -> Option<u32> {
         match tab {
             IslandTabId::Music => {
+                let [hcx, hcy, hcw, hch] = HOME_CAL_RECT;
+                if Rect::new(hcx, hcy, hcw, hch).contains(x, y) {
+                    return Some(ID_HOME_CAL);
+                }
                 if self.media.is_none() {
-                    let [bx, by, bw, bh] = ASYNC_PRIMARY_CTA_RECT_DIP;
+                    let [bx, by, bw, bh] = MUSIC_CTA_RECT;
                     if Rect::new(bx, by, bw, bh).contains(x, y) {
                         return match media_service::status() {
                             MediaStatus::TimedOut => Some(ID_MUSIC_RETRY),
@@ -1391,13 +1466,16 @@ impl IslandTabs {
                     }
                     return None;
                 }
+                let [px, py, pw, ph] = MUSIC_PREV_RECT;
+                let [plx, ply, plw, plh] = MUSIC_PLAY_RECT;
+                let [nx, ny, nw, nh] = MUSIC_NEXT_RECT;
                 if Rect::new(SEEK_X, SEEK_Y, SEEK_W, SEEK_H).contains(x, y) {
                     Some(ID_MUSIC_SEEK)
-                } else if Rect::new(108.0, 164.0, 32.0, 32.0).contains(x, y) {
+                } else if Rect::new(px, py, pw, ph).contains(x, y) {
                     Some(ID_MUSIC_PREV)
-                } else if Rect::new(160.0, 160.0, 40.0, 40.0).contains(x, y) {
+                } else if Rect::new(plx, ply, plw, plh).contains(x, y) {
                     Some(ID_MUSIC_PLAY)
-                } else if Rect::new(220.0, 164.0, 32.0, 32.0).contains(x, y) {
+                } else if Rect::new(nx, ny, nw, nh).contains(x, y) {
                     Some(ID_MUSIC_NEXT)
                 } else {
                     None
@@ -1405,8 +1483,8 @@ impl IslandTabs {
             }
             IslandTabId::Notifications => {
                 if self.notif_snap.timed_out {
-                    let [lx, ly, lw, lh] = ASYNC_DUAL_LEFT_CTA_RECT_DIP;
-                    let [rx, ry, rw, rh] = ASYNC_DUAL_RIGHT_CTA_RECT_DIP;
+                    let [lx, ly, lw, lh] = NOTIF_RETRY_RECT;
+                    let [rx, ry, rw, rh] = NOTIF_TO_SETTINGS_RECT;
                     if Rect::new(lx, ly, lw, lh).contains(x, y) {
                         return Some(ID_NOTIF_RETRY);
                     }
@@ -1417,23 +1495,27 @@ impl IslandTabs {
                 }
                 match self.notif_snap.state {
                     NotifAccessState::NoIdentity | NotifAccessState::Denied => {
-                        if Rect::new(10.0, 140.0, 160.0, 28.0).contains(x, y) {
+                        let [sx, sy, sw, sh] = NOTIF_SETTINGS_RECT;
+                        let [cx, cy, cw, ch] = NOTIF_CENTER_RECT;
+                        if Rect::new(sx, sy, sw, sh).contains(x, y) {
                             Some(ID_NOTIF_SETTINGS)
-                        } else if Rect::new(178.0, 140.0, 172.0, 28.0).contains(x, y) {
+                        } else if Rect::new(cx, cy, cw, ch).contains(x, y) {
                             Some(ID_NOTIF_CENTER)
                         } else {
                             None
                         }
                     }
                     NotifAccessState::Unspecified => {
-                        if Rect::new(94.0, 140.0, 172.0, 28.0).contains(x, y) {
+                        let [ux, uy, uw, uh] = NOTIF_UNSPEC_CENTER_RECT;
+                        if Rect::new(ux, uy, uw, uh).contains(x, y) {
                             Some(ID_NOTIF_CENTER)
                         } else {
                             None
                         }
                     }
                     NotifAccessState::Allowed if !self.notif_snap.store.is_empty() => {
-                        if Rect::new(282.0, 2.0, 68.0, 24.0).contains(x, y) {
+                        let [clx, cly, clw, clh] = NOTIF_CLEAR_RECT;
+                        if Rect::new(clx, cly, clw, clh).contains(x, y) {
                             return Some(ID_NOTIF_CLEAR);
                         }
                         self.notif_dismiss_hits
@@ -1445,13 +1527,16 @@ impl IslandTabs {
                 }
             }
             IslandTabId::Calendar => {
-                if Rect::new(296.0, 0.0, 24.0, 24.0).contains(x, y) {
+                let [px, py, pw, ph] = CAL_PREV_RECT;
+                let [nx, ny, nw, nh] = CAL_NEXT_RECT;
+                let [fx, fy, fw, fh] = CAL_SETTINGS_RECT;
+                if Rect::new(px, py, pw, ph).contains(x, y) {
                     Some(ID_CAL_PREV)
-                } else if Rect::new(324.0, 0.0, 24.0, 24.0).contains(x, y) {
+                } else if Rect::new(nx, ny, nw, nh).contains(x, y) {
                     Some(ID_CAL_NEXT)
-                } else if Rect::new(6.0, 0.0, self.cal_title_w, CAL_HEADER_H).contains(x, y) {
+                } else if Rect::new(0.0, 2.0, self.cal_title_w, CAL_HEADER_H).contains(x, y) {
                     Some(ID_CAL_TITLE)
-                } else if Rect::new(4.0, CAL_FOOTER_Y, 352.0, CAL_FOOTER_H).contains(x, y) {
+                } else if Rect::new(fx, fy, fw, fh).contains(x, y) {
                     Some(ID_CAL_SETTINGS)
                 } else {
                     None
@@ -1459,15 +1544,14 @@ impl IslandTabs {
             }
             IslandTabId::HardwareMonitor => {
                 if self.hwmon.status() == HwMonStatus::TimedOut {
-                    let [rx, ry, rw, rh] = ASYNC_HWMON_RETRY_RECT_DIP;
+                    let [rx, ry, rw, rh] = HWMON_TIMEOUT_RETRY_RECT;
                     if Rect::new(rx, ry, rw, rh).contains(x, y) {
                         return Some(ID_HWMON_RETRY);
                     }
                 }
-                let x0 = ISLAND_HWMON_CARD_W_DIP + ISLAND_HWMON_GRID_GAP_DIP;
-                let y0 = ISLAND_HWMON_CARD_H_DIP + ISLAND_HWMON_GRID_GAP_DIP;
+                let disk_x = (HWMON_CARD_W + HWMON_CARD_GAP) * 3.0;
                 if self.drives.can_cycle()
-                    && Rect::new(x0, y0, ISLAND_HWMON_CARD_W_DIP, ISLAND_HWMON_CARD_H_DIP).contains(x, y)
+                    && Rect::new(disk_x, HWMON_CARD_Y, HWMON_CARD_W, HWMON_CARD_H).contains(x, y)
                 {
                     Some(ID_HWMON_DISK)
                 } else {
@@ -1604,8 +1688,12 @@ impl IslandTabHost for IslandTabs {
         self.disk_just_clicked = false;
         match tab {
             IslandTabId::Music => {
+                let [hcx, hcy, hcw, hch] = HOME_CAL_RECT;
+                if Rect::new(hcx, hcy, hcw, hch).contains(x_dip, y_dip) {
+                    return IslandAction::OpenSettings(URI_DATETIME_SETTINGS);
+                }
                 let Some(snap) = self.media.as_ref() else {
-                    let [bx, by, bw, bh] = ASYNC_PRIMARY_CTA_RECT_DIP;
+                    let [bx, by, bw, bh] = MUSIC_CTA_RECT;
                     if Rect::new(bx, by, bw, bh).contains(x_dip, y_dip)
                         && matches!(media_service::status(), MediaStatus::TimedOut | MediaStatus::Ready)
                     {
@@ -1624,15 +1712,18 @@ impl IslandTabHost for IslandTabs {
                     }
                     return IslandAction::None;
                 }
-                if Rect::new(108.0, 164.0, 32.0, 32.0).contains(x_dip, y_dip) {
+                let [px, py, pw, ph] = MUSIC_PREV_RECT;
+                let [plx, ply, plw, plh] = MUSIC_PLAY_RECT;
+                let [nx, ny, nw, nh] = MUSIC_NEXT_RECT;
+                if Rect::new(px, py, pw, ph).contains(x_dip, y_dip) {
                     media_service::send(MusicAction::Prev);
                     return IslandAction::Redraw;
                 }
-                if Rect::new(160.0, 160.0, 40.0, 40.0).contains(x_dip, y_dip) {
+                if Rect::new(plx, ply, plw, plh).contains(x_dip, y_dip) {
                     media_service::send(MusicAction::PlayPause);
                     return IslandAction::Redraw;
                 }
-                if Rect::new(220.0, 164.0, 32.0, 32.0).contains(x_dip, y_dip) {
+                if Rect::new(nx, ny, nw, nh).contains(x_dip, y_dip) {
                     media_service::send(MusicAction::Next);
                     return IslandAction::Redraw;
                 }
@@ -1640,8 +1731,8 @@ impl IslandTabHost for IslandTabs {
             }
             IslandTabId::Notifications => {
                 if self.notif_snap.timed_out {
-                    let [lx, ly, lw, lh] = ASYNC_DUAL_LEFT_CTA_RECT_DIP;
-                    let [rx, ry, rw, rh] = ASYNC_DUAL_RIGHT_CTA_RECT_DIP;
+                    let [lx, ly, lw, lh] = NOTIF_RETRY_RECT;
+                    let [rx, ry, rw, rh] = NOTIF_TO_SETTINGS_RECT;
                     if Rect::new(lx, ly, lw, lh).contains(x_dip, y_dip) {
                         self.notif.retry();
                         self.notif_snap = self.notif.snapshot();
@@ -1654,23 +1745,27 @@ impl IslandTabHost for IslandTabs {
                 }
                 match self.notif_snap.state {
                     NotifAccessState::NoIdentity | NotifAccessState::Denied => {
-                        if Rect::new(10.0, 140.0, 160.0, 28.0).contains(x_dip, y_dip) {
+                        let [sx, sy, sw, sh] = NOTIF_SETTINGS_RECT;
+                        let [cx, cy, cw, ch] = NOTIF_CENTER_RECT;
+                        if Rect::new(sx, sy, sw, sh).contains(x_dip, y_dip) {
                             IslandAction::OpenSettings(URI_NOTIF_SETTINGS)
-                        } else if Rect::new(178.0, 140.0, 172.0, 28.0).contains(x_dip, y_dip) {
+                        } else if Rect::new(cx, cy, cw, ch).contains(x_dip, y_dip) {
                             IslandAction::LaunchUri(URI_ACTION_CENTER)
                         } else {
                             IslandAction::None
                         }
                     }
                     NotifAccessState::Unspecified => {
-                        if Rect::new(94.0, 140.0, 172.0, 28.0).contains(x_dip, y_dip) {
+                        let [ux, uy, uw, uh] = NOTIF_UNSPEC_CENTER_RECT;
+                        if Rect::new(ux, uy, uw, uh).contains(x_dip, y_dip) {
                             IslandAction::LaunchUri(URI_ACTION_CENTER)
                         } else {
                             IslandAction::None
                         }
                     }
                     NotifAccessState::Allowed if !self.notif_snap.store.is_empty() => {
-                        if Rect::new(282.0, 2.0, 68.0, 24.0).contains(x_dip, y_dip) {
+                        let [clx, cly, clw, clh] = NOTIF_CLEAR_RECT;
+                        if Rect::new(clx, cly, clw, clh).contains(x_dip, y_dip) {
                             self.notif.clear_all();
                             self.notif_snap = self.notif.snapshot();
                             self.notif_scroll = 0.0;
@@ -1691,19 +1786,22 @@ impl IslandTabHost for IslandTabs {
                 }
             }
             IslandTabId::Calendar => {
-                if Rect::new(296.0, 0.0, 24.0, 24.0).contains(x_dip, y_dip) {
+                let [px, py, pw, ph] = CAL_PREV_RECT;
+                let [nx, ny, nw, nh] = CAL_NEXT_RECT;
+                let [fx, fy, fw, fh] = CAL_SETTINGS_RECT;
+                if Rect::new(px, py, pw, ph).contains(x_dip, y_dip) {
                     let (y, m) = step_month(self.cal_year, self.cal_month, -1);
                     self.cal_year = y;
                     self.cal_month = m;
                     return IslandAction::Redraw;
                 }
-                if Rect::new(324.0, 0.0, 24.0, 24.0).contains(x_dip, y_dip) {
+                if Rect::new(nx, ny, nw, nh).contains(x_dip, y_dip) {
                     let (y, m) = step_month(self.cal_year, self.cal_month, 1);
                     self.cal_year = y;
                     self.cal_month = m;
                     return IslandAction::Redraw;
                 }
-                if Rect::new(6.0, 0.0, self.cal_title_w, CAL_HEADER_H).contains(x_dip, y_dip) {
+                if Rect::new(0.0, 2.0, self.cal_title_w, CAL_HEADER_H).contains(x_dip, y_dip) {
                     let (ty, tm, _) = fly_cal::today();
                     if (self.cal_year, self.cal_month) != (ty, tm) {
                         self.cal_year = ty;
@@ -1712,23 +1810,22 @@ impl IslandTabHost for IslandTabs {
                     }
                     return IslandAction::None;
                 }
-                if Rect::new(4.0, CAL_FOOTER_Y, 352.0, CAL_FOOTER_H).contains(x_dip, y_dip) {
+                if Rect::new(fx, fy, fw, fh).contains(x_dip, y_dip) {
                     return IslandAction::OpenSettings(URI_DATETIME_SETTINGS);
                 }
                 IslandAction::None
             }
             IslandTabId::HardwareMonitor => {
                 if self.hwmon.status() == HwMonStatus::TimedOut {
-                    let [rx, ry, rw, rh] = ASYNC_HWMON_RETRY_RECT_DIP;
+                    let [rx, ry, rw, rh] = HWMON_TIMEOUT_RETRY_RECT;
                     if Rect::new(rx, ry, rw, rh).contains(x_dip, y_dip) {
                         self.hwmon.retry();
                         return IslandAction::Redraw;
                     }
                 }
-                let x0 = ISLAND_HWMON_CARD_W_DIP + ISLAND_HWMON_GRID_GAP_DIP;
-                let y0 = ISLAND_HWMON_CARD_H_DIP + ISLAND_HWMON_GRID_GAP_DIP;
+                let disk_x = (HWMON_CARD_W + HWMON_CARD_GAP) * 3.0;
                 if self.drives.can_cycle()
-                    && Rect::new(x0, y0, ISLAND_HWMON_CARD_W_DIP, ISLAND_HWMON_CARD_H_DIP)
+                    && Rect::new(disk_x, HWMON_CARD_Y, HWMON_CARD_W, HWMON_CARD_H)
                         .contains(x_dip, y_dip)
                     && self.drives.cycle_next()
                 {
