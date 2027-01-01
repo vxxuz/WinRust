@@ -325,6 +325,8 @@ struct Item {
     dot_dark: bool,
     badge: u32,
     badge_text: Option<(u32, Pixmap)>,
+    /// App is hidden in the tray (windows hidden via Hide in Tray).
+    tray_hidden: bool,
 }
 
 impl Item {
@@ -334,12 +336,12 @@ impl Item {
             scale: 1.0, presence, leaving: false, x: 0.0, size: 0.0, bounce_t: 0.0,
             launching: false, launch_started: Instant::now(), wins_at_launch: 0,
             attention: false, attention_bounce: false, attention_started: Instant::now(), attention_last: None,
-            dot: 0.0, dot_dark: false, badge: 0, badge_text: None,
+            dot: 0.0, dot_dark: false, badge: 0, badge_text: None, tray_hidden: false,
         }
     }
 
     fn running(&self) -> bool {
-        !self.wins.is_empty()
+        !self.wins.is_empty() || self.tray_hidden
     }
 
     fn pinned(&self) -> bool {
@@ -581,7 +583,7 @@ impl Dock {
     }
 
     pub fn new(hwnd: HWND, mut cfg: Config, display: Display) -> Dock {
-        if display.primary { PRIMARY_HWND.set(hwnd.0 as isize); }
+        if display.primary { PRIMARY_HWND.set(hwnd.0 as isize); crate::tray_apps::set_primary_dock(hwnd); }
         let win10_fallback = crate::winrust_adapter::is_win10_fallback();
         if win10_fallback {
             cfg.live_glass = false;
@@ -1508,6 +1510,7 @@ impl Dock {
     fn refresh(&mut self, initial: bool) {
         self.drawn.clear();
         let wins = self.shell.app_windows();
+        let tray_entries = crate::tray_apps::snapshot();
         let old_order: Vec<String> = self.items.iter().map(|i| i.key.clone()).collect();
         let mut old: HashMap<String, Item> = self.items.drain(..).map(|i| (i.key.clone(), i)).collect();
 
@@ -1519,6 +1522,7 @@ impl Dock {
             }
             let mut it = old.remove(&key).unwrap_or_else(|| self.pinned_item(&spec));
             it.wins.clear();
+            it.tray_hidden = false;
             next.push(it);
         }
         let pinned_n = next.len();
@@ -1549,6 +1553,7 @@ impl Dock {
                     });
                 }
                 next[owner].wins.push(w);
+                next[owner].tray_hidden = false;
                 continue;
             }
             let key = format!("run:{ident}");
@@ -1587,11 +1592,38 @@ impl Dock {
             }
             if let Some(existing) = next.iter_mut().find(|i| i.key == key) {
                 existing.wins.push(w);
+                existing.tray_hidden = false;
                 continue;
             }
             let mut it = old.remove(&key).unwrap_or_else(|| self.running_item(key, &w));
             it.wins.clear();
             it.wins.push(w);
+            it.tray_hidden = false;
+            next.push(it);
+        }
+        // Apps hidden in the tray remain in the Dock (with a running dot) so a click can restore them.
+        for entry in &tray_entries {
+            if entry.hwnds.is_empty() {
+                continue;
+            }
+            if let Some(existing) = next.iter_mut().find(|i| i.key == entry.key) {
+                existing.tray_hidden = true;
+                existing.wins.clear();
+                if existing.name.is_empty() {
+                    existing.name = entry.name.clone();
+                }
+                continue;
+            }
+            let mut it = old.remove(&entry.key).unwrap_or_else(|| {
+                let icon = self.icons.get(&entry.key).and_then(|(_, ic)| ic.clone());
+                Item::new(entry.key.clone(), entry.name.clone(), icon, 1.0)
+            });
+            it.tray_hidden = true;
+            it.wins.clear();
+            it.presence = 1.0;
+            if it.name.is_empty() {
+                it.name = entry.name.clone();
+            }
             next.push(it);
         }
         // running apps keep the order they first appeared in instead of reshuffling by focus
@@ -1908,6 +1940,12 @@ impl Dock {
         if my < 0.0 || my > self.win_h + 2.0 || (self.item_at(mx) != Some(idx) && !near_press) {
             return None;
         }
+        if self.items[idx].tray_hidden {
+            let key = self.items[idx].key.clone();
+            crate::tray_apps::restore_app(&key);
+            self.refresh(false);
+            return None;
+        }
         self.click(idx)
     }
 
@@ -2035,6 +2073,8 @@ impl Dock {
             Keep,
             Explorer,
             QuitApp,
+            HideToTray,
+            RestoreFromTray,
             ChangeIcon,
             ResetIcon,
             HideStack,
@@ -2088,10 +2128,16 @@ impl Dock {
                         let t: String = if w.title.chars().count() > 48 { w.title.chars().take(47).chain(Some('…')).collect() } else { w.title.clone() };
                         add(Entry::named(t), Some(Do::Activate(w.hwnd)));
                     }
+                    let hwnds: Vec<isize> = it.wins.iter().map(|w| w.hwnd.0 as isize).collect();
+                    if it.tray_hidden {
+                        add(Entry::item("Restore from Tray"), Some(Do::RestoreFromTray));
+                    } else if self.cfg.tray_icons && it.running() && crate::tray_apps::supports_hide(&hwnds) {
+                        add(Entry::item("Hide in Tray"), Some(Do::HideToTray));
+                    }
                     if it.running() {
                         add(Entry::Sep, None);
                     }
-                    if it.launch.is_some() {
+                    if !it.tray_hidden && it.launch.is_some() {
                         add(Entry::item(if it.running() { "New Window" } else { "Open" }), Some(Do::Launch));
                     }
                     if it.pinned() {
@@ -2161,6 +2207,21 @@ impl Dock {
             Do::QuitApp => {
                 for w in &self.items[i].wins {
                     shell::close(w.hwnd);
+                }
+            }
+            Do::HideToTray => {
+                let it = &self.items[i];
+                let hwnds: Vec<isize> = it.wins.iter().map(|w| w.hwnd.0 as isize).collect();
+                if let Some(first) = it.wins.first() {
+                    if crate::tray_apps::hide_app(&it.key, &it.name, &first.title, first.pid, &hwnds) {
+                        self.refresh(false);
+                    }
+                }
+            }
+            Do::RestoreFromTray => {
+                let key = self.items[i].key.clone();
+                if crate::tray_apps::restore_app(&key) {
+                    self.refresh(false);
                 }
             }
             Do::ChangeIcon => {

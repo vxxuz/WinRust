@@ -149,6 +149,9 @@ const ID_BACK: u32 = 20;
 const ID_FOOTER: u32 = 21;
 const ID_WINRUST_SETTINGS: u32 = 22;
 const ID_MACDOCK_SETTINGS: u32 = 23;
+const ID_TRAY_ROW: u32 = 24;
+const ID_TRAY_RESTORE_ALL: u32 = 25;
+const ID_TRAY_RESTORE_BASE: u32 = 140;
 const ID_PM: u32 = 30;
 const ID_OUT: u32 = 40;
 const ID_MON: u32 = 60;
@@ -164,6 +167,7 @@ enum Page {
     Power,
     Display,
     Sound,
+    Tray,
 }
 
 static LAST_SAVER: AtomicBool = AtomicBool::new(false);
@@ -265,6 +269,7 @@ pub struct ControlCenter {
     st: Arc<Mutex<State>>,
     wifi: WifiPane,
     show_battery_pct: bool,
+    show_tray: bool,
     dark: bool,
     power: usize,
     saver: bool,
@@ -286,6 +291,10 @@ impl ControlCenter {
     }
 
     pub fn with_battery_percent(show_pct: bool) -> ControlCenter {
+        Self::with_options(show_pct, true)
+    }
+
+    pub fn with_options(show_pct: bool, show_tray: bool) -> ControlCenter {
         let cached = lock_unpoisoned(&LAST_NET).clone();
         let net_loaded = cached.is_some();
         let st = State {
@@ -299,6 +308,7 @@ impl ControlCenter {
             st: Arc::new(Mutex::new(st)),
             wifi: WifiPane::new(),
             show_battery_pct: show_pct,
+            show_tray,
             dark: sysctl::dark(),
             power: sysctl::power_mode(),
             saver: LAST_SAVER.load(Ordering::Relaxed),
@@ -417,6 +427,7 @@ impl ControlCenter {
             Page::Power => {
                 lock_unpoisoned(&self.st).battery = read_battery_summary();
             }
+            Page::Tray => {}
             Page::Main => {}
         }
     }
@@ -622,6 +633,14 @@ impl Content for ControlCenter {
             return self.wifi.click(id, busy);
         }
         match id {
+            ID_TRAY_ROW => self.open_page(Page::Tray),
+            ID_TRAY_RESTORE_ALL => {
+                crate::tray_apps::restore_all();
+            }
+            id if (ID_TRAY_RESTORE_BASE..ID_TRAY_RESTORE_BASE + MAX_ROWS as u32).contains(&id) => {
+                let idx = (id - ID_TRAY_RESTORE_BASE) as usize;
+                crate::tray_apps::restore_index(idx);
+            }
             ID_WIFI_DOT => {
                 let action = {
                     let s = lock_unpoisoned(&self.st);
@@ -709,6 +728,7 @@ impl Content for ControlCenter {
                     Page::Bluetooth => "ms-settings:bluetooth",
                     Page::Power => "ms-settings:powersleep",
                     Page::Display => "ms-settings:display",
+                    Page::Tray => "ms-settings:taskbar",
                     _ => "ms-settings:sound",
                 };
                 return Cmd::Launch(uri.into());
@@ -769,6 +789,9 @@ impl Content for ControlCenter {
     }
 
     fn draw(&mut self, ui: &mut Ui) -> f32 {
+        if self.page == Page::Tray {
+            return self.draw_tray(ui);
+        }
         if self.page == Page::Network {
             let snap = lock_unpoisoned(&self.st).net.clone();
             return self.draw_network(ui, &snap);
@@ -781,6 +804,7 @@ impl Content for ControlCenter {
             Page::Sound => self.draw_sound(ui, &st),
             Page::Display => self.draw_display(ui, &st),
             Page::Bluetooth => self.draw_bluetooth(ui, &st),
+            Page::Tray => unreachable!(),
             Page::Network => unreachable!(),
         }
     }
@@ -1021,6 +1045,26 @@ impl ControlCenter {
             y += h + 8.0;
         }
 
+        // Tray apps: the apps hidden from the Dock stay reachable here.
+        if self.show_tray {
+            let tray_n = crate::tray_apps::count();
+            let th = 32.0;
+            if ui.hit(ID_TRAY_ROW, 0.0, y, w, th) {
+                ui.fill(0.0, y, w, th, 10.0, pal.hover_soft);
+            } else {
+                ui.fill(0.0, y, w, th, 10.0, pal.footer_bg);
+            }
+            ui.glyph(18.0, y + th / 2.0, '\u{E71D}', 11.5, pal.ink_pri);
+            let tray_label = if tray_n == 0 {
+                crate::i18n::t("Tray apps").to_string()
+            } else {
+                crate::i18n::fill("Tray apps ({})", &tray_n.to_string())
+            };
+            ui.text_mid(34.0, y + th / 2.0, &tray_label, 11.5, 500, pal.ink_pri, w - 60.0);
+            ui.glyph(w - 16.0, y + th / 2.0, '\u{E76C}', 9.0, pal.ink_muted);
+            y += th + 8.0;
+        }
+
         // DSG4-M05 footer quick actions: System Settings & MacDock Settings (HC hover #0066CCFF)
         let fh = 32.0;
         let fw = (w - 8.0) / 2.0;
@@ -1039,6 +1083,38 @@ impl ControlCenter {
         ui.fill(fx, y, fw, fh, 10.0, md_bg);
         ui.text_mid(fx + 10.0, y + fh / 2.0, crate::i18n::t("MacDock Settings"), 11.5, 600, white(0xFF), fw - 20.0);
         y + fh
+    }
+
+    fn draw_tray(&mut self, ui: &mut Ui) -> f32 {
+        let pal = cc_pal(self.dark);
+        let w = ui.w;
+        let mut y = header(ui, &pal, crate::i18n::t("Tray apps"));
+        let apps = crate::tray_apps::snapshot();
+        if apps.is_empty() {
+            y = note(ui, &pal, y, w, crate::i18n::t("No apps hidden in tray"));
+            y = note(ui, &pal, y, w, crate::i18n::t("Right-click a Dock icon → Hide in Tray"));
+            return footer(ui, &pal, y, w, crate::i18n::t("Taskbar Settings…"));
+        }
+        if ui.hit(ID_TRAY_RESTORE_ALL, 0.0, y, w, 30.0) {
+            ui.fill(0.0, y, w, 30.0, 8.0, pal.hover_bg);
+        }
+        ui.text_mid(10.0, y + 15.0, crate::i18n::t("Restore all"), 11.5, 500, pal.ink_pri, w - 20.0);
+        y += 34.0;
+        for (i, app) in apps.iter().take(MAX_ROWS).enumerate() {
+            let sub = if app.title.is_empty() { app.name.clone() } else { app.title.clone() };
+            y += choice_row(
+                ui,
+                &pal,
+                ID_TRAY_RESTORE_BASE + i as u32,
+                y,
+                w,
+                '\u{E71D}',
+                &app.name,
+                Some(&sub),
+                true,
+            );
+        }
+        footer(ui, &pal, y, w, crate::i18n::t("Taskbar Settings…"))
     }
 
     fn draw_network(&mut self, ui: &mut Ui, snap: &NetSnapshot) -> f32 {

@@ -39,7 +39,7 @@ use crate::menu::{self, Entry, MenuResult};
 use crate::shell;
 use crate::topbar_layout::{
     self, TopBarAnchor, TopBarLayout, TopBarLayoutItem, APP_ICON, APP_SLOT_W, CC_SLOT_W,
-    CHEVRON_SLOT_W, OVERFLOW_MIN_W, POWER_SLOT_W,
+    OVERFLOW_MIN_W, POWER_SLOT_W,
 };
 use crate::visual_tokens as vt;
 use crate::{push, Ev};
@@ -674,7 +674,7 @@ pub struct MenuBar {
 }
 
 impl MenuBar {
-    pub fn new(hwnd: HWND, tray: bool, _ai: bool, _battery_pct: bool) -> MenuBar {
+    pub fn new(hwnd: HWND, _tray: bool, _ai: bool, _battery_pct: bool) -> MenuBar {
         let (sw, sh, dpi) = crate::dock::primary_screen();
         let empty_layout = topbar_layout::compute_topbar_layout(
             sw,
@@ -690,7 +690,7 @@ impl MenuBar {
             screen_h: sh,
             appbar: false,
             hidden: false,
-            tray,
+            tray: _tray,
             surface: None,
             dark_text_left: false,
             dark_text_right: false,
@@ -1092,11 +1092,7 @@ impl MenuBar {
     pub fn set_option(&mut self, o: BarOpt, on: bool) {
         match o {
             BarOpt::TrayIcons => {
-                if self.tray != on {
-                    self.tray = on;
-                    self.dirty = true;
-                    self.render();
-                }
+                self.tray = on;
             }
             BarOpt::BatteryPercent | BarOpt::AiUsage => {
                 // Under `min3` (ADR-01), Battery% lives in Control Center and AI usage in its widget.
@@ -1241,6 +1237,7 @@ impl MenuBar {
             Pin(String, bool),
             Explorer(String),
             CloseOne,
+            HideToTray,
             QuitGroup,
         }
         let mut entries = Vec::new();
@@ -1278,6 +1275,10 @@ impl MenuBar {
             add(Entry::item("Show in Explorer"), Some(Act::Explorer(exe)));
         }
         add(Entry::Sep, None);
+        let hwnds: Vec<isize> = group_wins.iter().map(|h| h.0 as isize).collect();
+        if self.tray && !unsafe { IsIconic(hwnd) }.as_bool() && crate::tray_apps::supports_hide(&hwnds) {
+            add(Entry::item("Hide in Tray"), Some(Act::HideToTray));
+        }
         add(Entry::item("Close Window").gesture("Alt+F4"), Some(Act::CloseOne));
         if group_wins.len() >= 2 {
             let label = crate::i18n::fill("Quit {}", &entry.app_name);
@@ -1304,6 +1305,17 @@ impl MenuBar {
             Act::Pin(launch, pin) => Some(BarAct::PinToggle { launch, pin }),
             Act::Explorer(exe) => Some(BarAct::ShowInExplorer(exe)),
             Act::CloseOne => Some(BarAct::CloseWindows(vec![hwnd])),
+            Act::HideToTray => {
+                let hwnds: Vec<isize> = group_wins.iter().map(|h| h.0 as isize).collect();
+                crate::tray_apps::hide_app(
+                    &entry.group_key,
+                    &entry.app_name,
+                    &entry.title,
+                    entry.pid,
+                    &hwnds,
+                );
+                None
+            }
             Act::QuitGroup => Some(BarAct::CloseWindows(group_wins)),
         }
     }
@@ -1409,16 +1421,8 @@ impl MenuBar {
 
     fn layout(&mut self) {
         let clock_w = self.island_outer_w_dip();
-        let mut right_items = Vec::with_capacity(3);
-        let mut right_widths = Vec::with_capacity(3);
-        if self.tray {
-            right_items.push(Item::Chevron);
-            right_widths.push(CHEVRON_SLOT_W);
-        }
-        right_items.push(Item::Cc);
-        right_widths.push(CC_SLOT_W);
-        right_items.push(Item::Power);
-        right_widths.push(POWER_SLOT_W);
+        let right_items = [Item::Cc, Item::Power];
+        let right_widths = [CC_SLOT_W, POWER_SLOT_W];
 
         let ov_font = self.overflow_font();
         let dpi = self.dpi;

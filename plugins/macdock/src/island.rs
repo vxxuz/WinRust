@@ -935,7 +935,7 @@ pub(crate) fn on_session_ending() {
 fn tab_meta(tab: IslandTabId) -> (char, &'static str) {
     match tab {
         IslandTabId::Music => ('\u{E80F}', "Music"),
-        IslandTabId::Notifications => ('\u{EA8F}', "Notifications"),
+        IslandTabId::Notifications => ('\u{E71D}', "Tray"),
         IslandTabId::Calendar => ('\u{E787}', "Calendar"),
         IslandTabId::HardwareMonitor => ('\u{E950}', "Hardware"),
     }
@@ -2050,7 +2050,7 @@ impl IslandOverlay {
                 let (glyph_ch, _) = tab_meta(*item);
                 ui.glyph(bx + bw * 0.5, by + bh * 0.5, glyph_ch, 11.0, ink);
 
-                // Subtle unread badge dot on Notifications icon when unread > 0.
+                // Subtle badge dot on Tray tab when apps are hidden in tray.
                 if *item == IslandTabId::Notifications && self.last_summary.unread_count > 0 {
                     ui.circle(bx + bw - 4.0, by + 4.5, 2.5, rgba4(vt::COLOR_ACCENT_BLUE));
                 }
