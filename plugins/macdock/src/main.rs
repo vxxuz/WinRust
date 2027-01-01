@@ -86,6 +86,7 @@ mod taskbar;
 mod tile;
 #[allow(dead_code)]
 mod topbar_layout;
+mod tray_apps;
 mod tray;
 mod update;
 mod widget_cfg;
@@ -605,7 +606,12 @@ impl App {
         hang::breadcrumb(5);
         let content: Box<dyn flyout::Content> = match kind {
             menubar::Extra::Battery => Box::new(fly_battery::BatteryFly::new()),
-            menubar::Extra::ControlCenter => Box::new(fly_cc::ControlCenter::with_battery_percent(self.dock.config().battery_percent)),
+            menubar::Extra::ControlCenter => {
+                Box::new(fly_cc::ControlCenter::with_options(
+                    self.dock.config().battery_percent,
+                    self.dock.config().tray_icons,
+                ))
+            }
             menubar::Extra::Power => Box::new(fly_power::PowerFly::new()),
             menubar::Extra::Tray => Box::new(fly_tray::TrayFly::new()),
             menubar::Extra::Ai => Box::new(fly_ai::AiFly::new()),

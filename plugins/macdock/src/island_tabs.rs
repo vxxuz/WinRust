@@ -37,8 +37,6 @@ use crate::island_media_model::{
     clamp_seek_fraction, estimate_position, format_mm_ss, steady_position, timeline_progress,
     MusicAction,
 };
-use crate::island_notif::{NotifService, NotifSnapshot};
-use crate::island_notif_model::NotifAccessState;
 use crate::media_service::{self, MediaSnapshot, MediaStatus, SUB_ISLAND, SUB_SUMMARY};
 use crate::visual_tokens::{
     COLOR_ACCENT_BLUE, COLOR_ACCENT_BLUE_HOVER_HC, COLOR_APPS_EMPTY_DARK, COLOR_BADGE_RED,
@@ -108,11 +106,8 @@ const ID_MUSIC_NEXT: u32 = 13;
 const ID_MUSIC_REFRESH: u32 = 14;
 const ID_MUSIC_RETRY: u32 = 15;
 
-const ID_NOTIF_SETTINGS: u32 = 20;
-const ID_NOTIF_CENTER: u32 = 21;
-const ID_NOTIF_CLEAR: u32 = 22;
-const ID_NOTIF_RETRY: u32 = 23;
-const ID_NOTIF_DISMISS_BASE: u32 = 1_000;
+const ID_TRAY_RESTORE_ALL: u32 = 20;
+const ID_TRAY_RESTORE_BASE: u32 = 1_000;
 
 const ID_CAL_TITLE: u32 = 30;
 const ID_CAL_PREV: u32 = 31;
@@ -133,18 +128,12 @@ const MUSIC_NEXT_RECT: [f32; 4] = [239.0, 98.0, 28.0, 28.0];
 const MUSIC_CTA_RECT: [f32; 4] = [120.0, 94.0, 112.0, 26.0];
 const HOME_CAL_RECT: [f32; 4] = [332.0, 10.0, 160.0, 118.0];
 
-// Notifications tab geometry (`492 × 138 DIP`).
-const NOTIF_CLEAR_RECT: [f32; 4] = [418.0, 0.0, 70.0, 24.0];
+// Tray apps tab geometry (`492 × 138 DIP`).
 const NOTIF_LIST_Y: f32 = 26.0;
 const NOTIF_LIST_W: f32 = 482.0;
 const NOTIF_LIST_H: f32 = BORING_CONTENT_H_DIP - NOTIF_LIST_Y; // 112.0 DIP
 const NOTIF_CARD_H: f32 = 42.0;
 const NOTIF_WHEEL_STEP: f32 = 36.0;
-const NOTIF_SETTINGS_RECT: [f32; 4] = [76.0, 104.0, 166.0, 26.0];
-const NOTIF_CENTER_RECT: [f32; 4] = [252.0, 104.0, 166.0, 26.0];
-const NOTIF_UNSPEC_CENTER_RECT: [f32; 4] = [160.0, 104.0, 172.0, 26.0];
-const NOTIF_RETRY_RECT: [f32; 4] = [120.0, 104.0, 110.0, 26.0];
-const NOTIF_TO_SETTINGS_RECT: [f32; 4] = [240.0, 104.0, 172.0, 26.0];
 
 // Full Month Calendar tab geometry (`492 × 138 DIP`).
 const CAL_LEFT_W: f32 = 172.0;
@@ -171,8 +160,6 @@ const HWMON_BAR_R: f32 = 3.0;
 const HWMON_TIMEOUT_BANNER_RECT: [f32; 4] = [0.0, 108.0, 492.0, 26.0];
 const HWMON_TIMEOUT_RETRY_RECT: [f32; 4] = [416.0, 110.0, 72.0, 22.0];
 
-const URI_NOTIF_SETTINGS: &str = "ms-settings:notifications";
-const URI_ACTION_CENTER: &str = "ms-actioncenter:";
 const URI_DATETIME_SETTINGS: &str = "ms-settings:dateandtime";
 
 #[derive(Clone, Copy)]
@@ -439,12 +426,11 @@ pub struct IslandTabs {
     last_media_key: Option<(String, String)>,
     last_shown_media_ms: Option<u64>,
 
-    // Tab #2 / Notifications = 1
-    notif: NotifService,
-    notif_snap: NotifSnapshot,
-    notif_scroll: f32,
-    notif_max_scroll: f32,
-    notif_dismiss_hits: Vec<(u32, Rect)>,
+    // Tab #2 / Tray Apps = 1 (formerly Notifications)
+    tray_apps: Vec<crate::tray_apps::TrayAppEntry>,
+    tray_scroll: f32,
+    tray_max_scroll: f32,
+    tray_restore_hits: Vec<(String, Rect)>,
 
     // Tab #3 / Calendar = 2
     cal_year: i32,
@@ -469,8 +455,7 @@ impl IslandTabs {
     pub fn new(initial_disk_drive: Option<char>) -> Self {
         media_service::set_subscribed(SUB_SUMMARY, true);
         let (media, _) = media_service::latest();
-        let notif = NotifService::new();
-        let notif_snap = notif.snapshot();
+        let tray_apps = crate::tray_apps::snapshot();
         let (cal_year, cal_month, _) = fly_cal::today();
         Self {
             open: false,
@@ -479,11 +464,10 @@ impl IslandTabs {
             media,
             last_media_key: None,
             last_shown_media_ms: None,
-            notif,
-            notif_snap,
-            notif_scroll: 0.0,
-            notif_max_scroll: 0.0,
-            notif_dismiss_hits: Vec::new(),
+            tray_apps,
+            tray_scroll: 0.0,
+            tray_max_scroll: 0.0,
+            tray_restore_hits: Vec::new(),
             cal_year,
             cal_month,
             cal_week_start: 0, // Sunday default matching `DSG4-M07` & `fly_cal.rs`
@@ -910,219 +894,110 @@ impl IslandTabs {
         ui.text_mid(r.x + (r.w - tw) * 0.5, r.y + r.h * 0.5, label, 10.8, weight, ink, max_w);
     }
 
-    fn draw_notifications(&mut self, ui: &mut IslandUi<'_>, pal: &Palette, reduce_motion: bool) {
-        self.notif_dismiss_hits.clear();
-        let snap = self.notif_snap.clone();
+    fn draw_tray_apps(&mut self, ui: &mut IslandUi<'_>, pal: &Palette) {
+        self.tray_restore_hits.clear();
+        self.tray_apps = crate::tray_apps::snapshot();
+        let apps = self.tray_apps.clone();
         let center_x = BORING_CONTENT_W_DIP * 0.5;
-        if snap.timed_out {
-            let (cx, cy, cw, ch) = (16.0, 6.0, 460.0, 88.0);
-            let (bg, bd, title_ink, body_ink) = if pal.is_hc {
-                (pal.card_fill, pal.card_border, pal.text_primary, pal.text_primary)
-            } else {
-                (
-                    rgba4(COLOR_ISLAND_TIMEOUT_BG),
-                    rgba4(COLOR_ISLAND_TIMEOUT_BORDER),
-                    rgba4(COLOR_ISLAND_TIMEOUT_TITLE),
-                    rgba4(COLOR_ISLAND_TIMEOUT_BODY),
-                )
-            };
-            ui.fill(cx, cy, cw, ch, ISLAND_ASYNC_CARD_R_DIP, bg);
-            ui.outline(cx, cy, cw, ch, ISLAND_ASYNC_CARD_R_DIP, pal.border_w, bd);
-            ui.glyph(center_x, cy + 22.0, '\u{E7BA}', 18.0, title_ink);
-            let head = i18n::t("Notification service timed out (3 s)");
-            let hw = ui.text_w(head, 12.0, 600).min(cw - 24.0);
-            ui.text_mid(center_x - hw * 0.5, cy + 48.0, head, 12.0, 600, title_ink, cw - 24.0);
-            let sub = i18n::t("WinRT listener did not reply in time. Retry or open Settings.");
-            let sw = ui.text_w(sub, 10.4, 400).min(cw - 24.0);
-            ui.text_mid(center_x - sw * 0.5, cy + 68.0, sub, 10.4, 400, body_ink, cw - 24.0);
-            let [lx, ly, lw, lh] = NOTIF_RETRY_RECT;
-            let [rx, ry, rw, rh] = NOTIF_TO_SETTINGS_RECT;
-            Self::draw_retry_cta(ui, ID_NOTIF_RETRY, Rect::new(lx, ly, lw, lh), i18n::t("Retry"), pal);
-            Self::draw_cta_button(ui, ID_NOTIF_SETTINGS, Rect::new(rx, ry, rw, rh), i18n::t("Notification Settings…"), false, pal);
-            self.notif_scroll = 0.0;
-            self.notif_max_scroll = 0.0;
+        if apps.is_empty() {
+            ui.circle(center_x, 48.0, 22.0, pal.card_fill);
+            ui.outline(center_x - 22.0, 26.0, 44.0, 44.0, 22.0, pal.border_w, pal.card_border);
+            ui.glyph(center_x, 48.0, '\u{E71D}', 18.0, pal.text_secondary);
+            let msg = i18n::t("No apps hidden in tray");
+            let mw = ui.text_w(msg, 12.5, 600).min(400.0);
+            ui.text_mid(center_x - mw * 0.5, 86.0, msg, 12.5, 600, pal.text_secondary, 400.0);
+            let hint = i18n::t("Right-click a Dock icon → Hide in Tray");
+            let hw = ui.text_w(hint, 10.5, 400).min(440.0);
+            ui.text_mid(center_x - hw * 0.5, 108.0, hint, 10.5, 400, pal.text_muted_bare, 440.0);
+            self.tray_scroll = 0.0;
+            self.tray_max_scroll = 0.0;
             return;
         }
-        match snap.state {
-            NotifAccessState::NoIdentity | NotifAccessState::Denied => {
-                let denied = snap.state == NotifAccessState::Denied;
-                let (bg, bd, title_ink, body_ink) = if pal.is_hc {
-                    (pal.card_fill, pal.card_border, pal.text_primary, pal.text_primary)
-                } else {
-                    (
-                        rgba4(COLOR_ISLAND_UNAVAIL_BG),
-                        rgba4(COLOR_ISLAND_UNAVAIL_BORDER),
-                        rgba4(COLOR_ISLAND_UNAVAIL_TITLE),
-                        rgba4(COLOR_ISLAND_UNAVAIL_BODY),
-                    )
-                };
-                ui.fill(16.0, 6.0, 460.0, 88.0, ISLAND_ASYNC_CARD_R_DIP, bg);
-                ui.outline(16.0, 6.0, 460.0, 88.0, ISLAND_ASYNC_CARD_R_DIP, pal.border_w, bd);
-                let (glyph, gcol) = if denied {
-                    ('\u{ED1A}', pal.denied_icon)
-                } else {
-                    ('\u{E946}', body_ink)
-                };
-                ui.glyph(center_x, 28.0, glyph, 18.0, gcol);
+        let head = i18n::t("Tray apps");
+        let hw = ui.text_mid(2.0, 12.0, head, 12.0, 600, pal.text_primary, 200.0);
+        let count_str = apps.len().to_string();
+        let cw = ui.text_w(&count_str, 10.0, 600);
+        let pill_w = (cw + 12.0).max(20.0);
+        let pill_x = (2.0 + hw + 8.0).max(90.0);
+        ui.fill(pill_x, 4.0, pill_w, 16.0, 8.0, pal.count_pill);
+        if pal.is_hc {
+            ui.outline(pill_x, 4.0, pill_w, 16.0, 8.0, 1.0, pal.card_border);
+        }
+        ui.text_mid(pill_x + (pill_w - cw) * 0.5, 12.0, &count_str, 10.0, 600, pal.text_primary, 0.0);
 
-                let (title, sub) = if denied {
-                    (
-                        i18n::t("Notification access denied"),
-                        i18n::t("Enable access in Windows Notification Settings."),
-                    )
-                } else {
-                    (
-                        i18n::t("Notifications require package identity"),
-                        i18n::t("Unpackaged Win32 build runs with 0 background polling."),
-                    )
-                };
-                let tw = ui.text_w(title, 12.0, 600).min(436.0);
-                ui.text_mid(center_x - tw * 0.5, 54.0, title, 12.0, 600, title_ink, 436.0);
-                let sw = ui.text_w(sub, 10.4, 400).min(436.0);
-                ui.text_mid(center_x - sw * 0.5, 74.0, sub, 10.4, 400, body_ink, 436.0);
+        let [rx, ry, rw, rh] = [390.0, 0.0, 96.0, 24.0];
+        let rest_hov = ui.hit(ID_TRAY_RESTORE_ALL, rx, ry, rw, rh);
+        if rest_hov {
+            ui.fill(rx, ry, rw, rh, 6.0, pal.card_fill);
+        }
+        let rest_lbl = i18n::t("Restore all");
+        let rest_w = ui.text_w(rest_lbl, 10.5, 500).min(90.0);
+        ui.text_mid(rx + (rw - rest_w) * 0.5, 12.0, rest_lbl, 10.5, 500, pal.away_ink, 90.0);
 
-                let [sx, sy, swb, shb] = NOTIF_SETTINGS_RECT;
-                let [cx, cy, cwb, chb] = NOTIF_CENTER_RECT;
-                Self::draw_cta_button(ui, ID_NOTIF_SETTINGS, Rect::new(sx, sy, swb, shb), i18n::t("Notification Settings…"), true, pal);
-                Self::draw_cta_button(ui, ID_NOTIF_CENTER, Rect::new(cx, cy, cwb, chb), i18n::t("Open Notification Center"), false, pal);
-                self.notif_scroll = 0.0;
-                self.notif_max_scroll = 0.0;
-            }
-            NotifAccessState::Pending => {
-                Self::draw_skeleton_block(ui, 8.0, 8.0, 476.0, 40.0, pal, reduce_motion);
-                Self::draw_skeleton_block(ui, 8.0, 56.0, 476.0, 40.0, pal, reduce_motion);
-                Self::draw_spinner(ui, center_x - 74.0, 116.0, pal, reduce_motion);
-                let msg = i18n::t("Loading notifications…");
-                let ink = if pal.is_hc { pal.text_primary } else { rgba4(COLOR_ISLAND_ASYNC_MUTED) };
-                ui.text_mid(center_x - 54.0, 116.0, msg, 11.5, 500, ink, 260.0);
-                self.notif_scroll = 0.0;
-                self.notif_max_scroll = 0.0;
-            }
-            NotifAccessState::Unspecified => {
-                ui.circle(center_x, 34.0, 20.0, pal.card_fill);
-                ui.outline(center_x - 20.0, 14.0, 40.0, 40.0, 20.0, pal.border_w, pal.card_border);
-                ui.glyph(center_x, 34.0, '\u{E946}', 18.0, pal.denied_icon);
-                let head = i18n::t("Notifications");
-                let hw = ui.text_w(head, 12.0, 600).min(400.0);
-                ui.text_mid(center_x - hw * 0.5, 68.0, head, 12.0, 600, pal.text_primary, 400.0);
-                let sub = i18n::t("Unavailable");
-                let sw = ui.text_w(sub, 10.6, 400).min(400.0);
-                ui.text_mid(center_x - sw * 0.5, 86.0, sub, 10.6, 400, pal.text_secondary, 400.0);
-                let [ux, uy, uw, uh] = NOTIF_UNSPEC_CENTER_RECT;
-                Self::draw_cta_button(ui, ID_NOTIF_CENTER, Rect::new(ux, uy, uw, uh), i18n::t("Open Notification Center"), false, pal);
-                self.notif_scroll = 0.0;
-                self.notif_max_scroll = 0.0;
-            }
-            NotifAccessState::Allowed if snap.store.is_empty() => {
-                ui.circle(center_x, 48.0, 22.0, pal.card_fill);
-                ui.outline(center_x - 22.0, 26.0, 44.0, 44.0, 22.0, pal.border_w, pal.card_border);
-                ui.glyph(center_x, 48.0, '\u{EA8F}', 18.0, pal.text_secondary);
-                let msg = i18n::t("No notifications");
-                let mw = ui.text_w(msg, 12.5, 600).min(400.0);
-                ui.text_mid(center_x - mw * 0.5, 88.0, msg, 12.5, 600, pal.text_secondary, 400.0);
-                self.notif_scroll = 0.0;
-                self.notif_max_scroll = 0.0;
-            }
-            NotifAccessState::Allowed => {
-                let head = i18n::t("Notifications");
-                let hw = ui.text_mid(2.0, 12.0, head, 12.0, 600, pal.text_primary, 200.0);
-                let count_str = snap.store.len().to_string();
-                let cw = ui.text_w(&count_str, 10.0, 600);
-                let pill_w = (cw + 12.0).max(20.0);
-                let pill_x = (2.0 + hw + 8.0).max(90.0);
-                ui.fill(pill_x, 4.0, pill_w, 16.0, 8.0, pal.count_pill);
-                if pal.is_hc {
-                    ui.outline(pill_x, 4.0, pill_w, 16.0, 8.0, 1.0, pal.card_border);
-                }
-                ui.text_mid(pill_x + (pill_w - cw) * 0.5, 12.0, &count_str, 10.0, 600, pal.text_primary, 0.0);
+        let list_w = 482.0;
+        let list_y = 26.0;
+        let list_h = BORING_CONTENT_H_DIP - list_y;
+        let row_h = 42.0;
+        let total_h = apps.len() as f32 * (row_h + 5.0) - 5.0;
+        self.tray_max_scroll = (total_h - list_h).max(0.0);
+        self.tray_scroll = self.tray_scroll.clamp(0.0, self.tray_max_scroll);
 
-                let [clx, cly, clw_r, clh_r] = NOTIF_CLEAR_RECT;
-                let clr_hov = ui.hit(ID_NOTIF_CLEAR, clx, cly, clw_r, clh_r);
-                if clr_hov {
-                    ui.fill(clx, cly, clw_r, clh_r, 6.0, pal.card_fill);
-                }
-                let clr_lbl = i18n::t("Clear all");
-                let clw = ui.text_w(clr_lbl, 10.5, 500).min(64.0);
-                ui.text_mid(clx + (clw_r - clw) * 0.5, 12.0, clr_lbl, 10.5, 500, pal.away_ink, 64.0);
-
-                let groups = snap.store.grouped();
-                let mut total_h = 0.0f32;
-                for (gi, (_, items)) in groups.iter().enumerate() {
-                    if gi > 0 {
-                        total_h += 6.0;
+        let scroll = self.tray_scroll;
+        let mut hits = Vec::new();
+        ui.layer(0.0, list_y, list_w, list_h, 1.0, 1.0, [0.0; 4], |lui| {
+            let mut y = list_y - scroll;
+            for (i, app) in apps.iter().enumerate() {
+                let card_y = y;
+                if card_y + row_h >= list_y && card_y <= BORING_CONTENT_H_DIP {
+                    lui.fill(0.0, card_y, list_w, row_h, 10.0, pal.card_fill);
+                    lui.outline(0.0, card_y, list_w, row_h, 10.0, pal.border_w, pal.notif_card_border);
+                    let spot_id = ID_TRAY_RESTORE_BASE + i as u32;
+                    let hov = lui.hit(spot_id, 0.0, card_y.max(list_y), list_w, row_h.min(BORING_CONTENT_H_DIP - card_y.max(list_y)).max(0.0));
+                    if hov {
+                        lui.fill(0.0, card_y, list_w, row_h, 10.0, pal.card_hover);
                     }
-                    total_h += 18.0;
-                    total_h += items.len() as f32 * (NOTIF_CARD_H + 5.0) - 5.0;
-                }
-                self.notif_max_scroll = (total_h - NOTIF_LIST_H).max(0.0);
-                self.notif_scroll = self.notif_scroll.clamp(0.0, self.notif_max_scroll);
-
-                let scroll = self.notif_scroll;
-                let now_ms = now_unix_ms();
-                let mut dismiss_hits = Vec::new();
-                ui.layer(0.0, NOTIF_LIST_Y, NOTIF_LIST_W, NOTIF_LIST_H, 1.0, 1.0, [0.0; 4], |lui| {
-                    let mut y = NOTIF_LIST_Y - scroll;
-                    for (gi, (app, items)) in groups.iter().enumerate() {
-                        if gi > 0 {
-                            y += 6.0;
-                        }
-                        if y + 16.0 >= NOTIF_LIST_Y && y <= BORING_CONTENT_H_DIP {
-                            lui.glyph(8.0, y + 7.0, '\u{EA8F}', 9.0, pal.cpu_bar);
-                            lui.text_mid(18.0, y + 7.0, app, 10.0, 600, pal.text_secondary, 420.0);
-                            let gc = items.len().to_string();
-                            let gcw = lui.text_w(&gc, 9.6, 400);
-                            lui.text_mid(NOTIF_LIST_W - 6.0 - gcw, y + 7.0, &gc, 9.6, 400, pal.text_muted_bare, 0.0);
-                        }
-                        y += 18.0;
-                        for (ii, item) in items.iter().enumerate() {
-                            let card_y = y;
-                            if card_y + NOTIF_CARD_H >= NOTIF_LIST_Y && card_y <= BORING_CONTENT_H_DIP {
-                                lui.fill(0.0, card_y, NOTIF_LIST_W, NOTIF_CARD_H, 10.0, pal.card_fill);
-                                lui.outline(0.0, card_y, NOTIF_LIST_W, NOTIF_CARD_H, 10.0, pal.border_w, pal.notif_card_border);
-
-                                let age = format_rel_time(now_ms, item.at_ms);
-                                let age_w = lui.text_w(&age, 9.8, 400);
-                                lui.text_mid(442.0 - age_w, card_y + 14.0, &age, 9.8, 400, pal.text_card_muted, 0.0);
-                                let title_max = (442.0 - age_w - 18.0).max(60.0);
-                                lui.text_mid(12.0, card_y + 14.0, &item.title, 11.2, 600, pal.text_primary, title_max);
-                                if !item.body.is_empty() {
-                                    let one_line = item.body.replace('\n', " ");
-                                    lui.text_mid(12.0, card_y + 29.0, &one_line, 10.2, 400, pal.text_card_secondary, 428.0);
-                                }
-
-                                let dx = 450.0;
-                                let dy = card_y + (NOTIF_CARD_H - 24.0) * 0.5;
-                                let spot_id = ID_NOTIF_DISMISS_BASE.saturating_add(item.id);
-                                let dhov = lui.hit(spot_id, dx, dy, 24.0, 24.0);
-                                lui.fill(dx, dy, 24.0, 24.0, 6.0, if dhov { pal.ctrl_hover } else { pal.dim_fill });
-                                if pal.is_hc {
-                                    lui.outline(dx, dy, 24.0, 24.0, 6.0, 1.0, pal.card_border);
-                                }
-                                lui.glyph(dx + 12.0, dy + 12.0, '\u{E711}', 9.2, pal.text_card_secondary);
-
-                                let top = dy.max(NOTIF_LIST_Y);
-                                let bot = (dy + 24.0).min(BORING_CONTENT_H_DIP);
-                                if bot > top {
-                                    dismiss_hits.push((item.id, Rect::new(dx, top, 24.0, bot - top)));
-                                }
-                            }
-                            y += NOTIF_CARD_H + if ii + 1 < items.len() { 5.0 } else { 0.0 };
-                        }
+                    lui.fill(12.0, card_y + 11.0, 20.0, 20.0, 6.0, pal.ctrl_fill);
+                    lui.glyph(22.0, card_y + 21.0, '\u{E71D}', 10.0, pal.cpu_bar);
+                    let sub = if app.title.is_empty() { app.name.clone() } else { app.title.clone() };
+                    lui.text_mid(42.0, card_y + 15.0, &app.name, 11.5, 600, pal.text_primary, 380.0);
+                    lui.text_mid(42.0, card_y + 31.0, &sub, 9.8, 400, pal.text_card_secondary, 380.0);
+                    let bw = 42.0f32;
+                    let bx = list_w - 8.0 - bw;
+                    let by = card_y + (row_h - 22.0) * 0.5;
+                    let bhov = lui.hit(2_000 + i as u32, bx, by, bw, 22.0);
+                    let bfill = if pal.is_hc {
+                        pal.cta_primary_fill
+                    } else if bhov {
+                        pal.cta_secondary_hover
+                    } else {
+                        pal.cta_secondary_fill
+                    };
+                    lui.fill(bx, by, bw, 22.0, 6.0, bfill);
+                    if pal.is_hc {
+                        lui.outline(bx, by, bw, 22.0, 6.0, 1.0, pal.card_border);
                     }
-                });
-                self.notif_dismiss_hits = dismiss_hits;
-
-                if self.notif_max_scroll > 0.0 {
-                    ui.fill(487.0, 28.0, 4.0, 106.0, 2.0, pal.scroll_track);
-                    let thumb_h = ((NOTIF_LIST_H / total_h) * 106.0).clamp(20.0, 106.0);
-                    let frac = (self.notif_scroll / self.notif_max_scroll).clamp(0.0, 1.0);
-                    let thumb_y = 28.0 + frac * (106.0 - thumb_h);
-                    ui.fill(487.0, thumb_y, 4.0, thumb_h, 2.0, pal.scroll_thumb);
+                    let btn_lbl = i18n::t("Restore");
+                    let btn_w = lui.text_w(btn_lbl, 9.8, 600).min(bw - 6.0);
+                    lui.text_mid(bx + (bw - btn_w) * 0.5, card_y + row_h * 0.5, btn_lbl, 9.8, 600, if pal.is_hc { pal.cta_primary_ink } else { pal.cta_secondary_ink }, bw - 6.0);
+                    let top = card_y.max(list_y);
+                    let bot = (card_y + row_h).min(BORING_CONTENT_H_DIP);
+                    if bot > top {
+                        hits.push((app.key.clone(), Rect::new(0.0, top, list_w, bot - top)));
+                    }
                 }
+                y += row_h + 5.0;
             }
+        });
+        self.tray_restore_hits = hits;
+
+        if self.tray_max_scroll > 0.0 {
+            ui.fill(487.0, 28.0, 4.0, 106.0, 2.0, pal.scroll_track);
+            let thumb_h = ((list_h / total_h) * 106.0).clamp(20.0, 106.0);
+            let frac = (self.tray_scroll / self.tray_max_scroll).clamp(0.0, 1.0);
+            let thumb_y = 28.0 + frac * (106.0 - thumb_h);
+            ui.fill(487.0, thumb_y, 4.0, thumb_h, 2.0, pal.scroll_thumb);
         }
     }
-
     fn draw_calendar(&mut self, ui: &mut IslandUi<'_>, pal: &Palette) {
         let (ty, tm, td) = fly_cal::today();
         let lang = i18n::lang();
@@ -1473,49 +1348,15 @@ impl IslandTabs {
                 }
             }
             IslandTabId::Notifications => {
-                if self.notif_snap.timed_out {
-                    let [lx, ly, lw, lh] = NOTIF_RETRY_RECT;
-                    let [rx, ry, rw, rh] = NOTIF_TO_SETTINGS_RECT;
-                    if Rect::new(lx, ly, lw, lh).contains(x, y) {
-                        return Some(ID_NOTIF_RETRY);
-                    }
-                    if Rect::new(rx, ry, rw, rh).contains(x, y) {
-                        return Some(ID_NOTIF_SETTINGS);
-                    }
-                    return None;
+                let [rx, ry, rw, rh] = [390.0, 0.0, 96.0, 24.0];
+                if Rect::new(rx, ry, rw, rh).contains(x, y) {
+                    return Some(20);
                 }
-                match self.notif_snap.state {
-                    NotifAccessState::NoIdentity | NotifAccessState::Denied => {
-                        let [sx, sy, sw, sh] = NOTIF_SETTINGS_RECT;
-                        let [cx, cy, cw, ch] = NOTIF_CENTER_RECT;
-                        if Rect::new(sx, sy, sw, sh).contains(x, y) {
-                            Some(ID_NOTIF_SETTINGS)
-                        } else if Rect::new(cx, cy, cw, ch).contains(x, y) {
-                            Some(ID_NOTIF_CENTER)
-                        } else {
-                            None
-                        }
-                    }
-                    NotifAccessState::Unspecified => {
-                        let [ux, uy, uw, uh] = NOTIF_UNSPEC_CENTER_RECT;
-                        if Rect::new(ux, uy, uw, uh).contains(x, y) {
-                            Some(ID_NOTIF_CENTER)
-                        } else {
-                            None
-                        }
-                    }
-                    NotifAccessState::Allowed if !self.notif_snap.store.is_empty() => {
-                        let [clx, cly, clw, clh] = NOTIF_CLEAR_RECT;
-                        if Rect::new(clx, cly, clw, clh).contains(x, y) {
-                            return Some(ID_NOTIF_CLEAR);
-                        }
-                        self.notif_dismiss_hits
-                            .iter()
-                            .find(|(_, r)| r.contains(x, y))
-                            .map(|(id, _)| ID_NOTIF_DISMISS_BASE.saturating_add(*id))
-                    }
-                    _ => None,
-                }
+                self.tray_restore_hits
+                    .iter()
+                    .enumerate()
+                    .find(|(_, (_, r))| r.contains(x, y))
+                    .map(|(i, _)| 2_000 + i as u32)
             }
             IslandTabId::Calendar => {
                 let [px, py, pw, ph] = CAL_PREV_RECT;
@@ -1563,9 +1404,8 @@ impl IslandTabHost for IslandTabs {
         match tab {
             IslandTabId::Music => {}
             IslandTabId::Notifications => {
-                self.notif.retry_if_unspecified();
-                self.notif.set_active(!self.fullscreen_paused);
-                self.notif_snap = self.notif.snapshot();
+                self.tray_apps = crate::tray_apps::snapshot();
+                self.tray_scroll = 0.0;
             }
             IslandTabId::Calendar => {
                 let (y, m, _) = fly_cal::today();
@@ -1589,18 +1429,14 @@ impl IslandTabHost for IslandTabs {
         if prev == IslandTabId::HardwareMonitor && next != IslandTabId::HardwareMonitor {
             self.hwmon.stop();
         }
-        if prev == IslandTabId::Notifications && next != IslandTabId::Notifications {
-            self.notif.set_active(false);
-        }
         if !self.open {
             return;
         }
         match next {
             IslandTabId::Music => self.sync_music_state(),
             IslandTabId::Notifications => {
-                self.notif.retry_if_unspecified();
-                self.notif.set_active(!self.fullscreen_paused);
-                self.notif_snap = self.notif.snapshot();
+                self.tray_apps = crate::tray_apps::snapshot();
+                self.tray_scroll = 0.0;
             }
             IslandTabId::Calendar => {}
             IslandTabId::HardwareMonitor => {
@@ -1618,7 +1454,6 @@ impl IslandTabHost for IslandTabs {
         self.last_seek_hover = false;
         self.disk_just_clicked = false;
         media_service::set_subscribed(SUB_ISLAND, false);
-        self.notif.set_active(false);
         self.hwmon.stop();
     }
 
@@ -1627,13 +1462,8 @@ impl IslandTabHost for IslandTabs {
         media_service::set_paused(paused);
         if paused {
             self.hwmon.stop();
-            self.notif.set_active(false);
-        } else if self.open {
-            if self.active_tab == IslandTabId::HardwareMonitor {
-                self.hwmon.start();
-            } else if self.active_tab == IslandTabId::Notifications {
-                self.notif.set_active(true);
-            }
+        } else if self.open && self.active_tab == IslandTabId::HardwareMonitor {
+            self.hwmon.start();
         }
     }
 
@@ -1649,7 +1479,7 @@ impl IslandTabHost for IslandTabs {
                     0
                 }
             }
-            IslandTabId::Notifications => 0,
+            IslandTabId::Notifications => 1000,
             IslandTabId::Calendar => 30_000,
             IslandTabId::HardwareMonitor => 0,
         }
@@ -1660,7 +1490,7 @@ impl IslandTabHost for IslandTabs {
             self.sync_music_state();
         }
         if (mask & (ISLAND_MASK_NOTIFICATIONS | ISLAND_MASK_SUMMARY)) != 0 {
-            self.notif_snap = self.notif.snapshot();
+            self.tray_apps = crate::tray_apps::snapshot();
         }
         if (mask & ISLAND_MASK_HWMON) != 0 {
             self.sync_hwmon_state();
@@ -1671,7 +1501,7 @@ impl IslandTabHost for IslandTabs {
     fn collapsed_summary(&self) -> IslandCollapsedSummary {
         IslandCollapsedSummary {
             media_playing: self.media.as_ref().is_some_and(|s| s.playing),
-            unread_count: self.notif.unread_count(),
+            unread_count: self.tray_apps.len() as u32,
         }
     }
 
@@ -1717,60 +1547,24 @@ impl IslandTabHost for IslandTabs {
                 IslandAction::None
             }
             IslandTabId::Notifications => {
-                if self.notif_snap.timed_out {
-                    let [lx, ly, lw, lh] = NOTIF_RETRY_RECT;
-                    let [rx, ry, rw, rh] = NOTIF_TO_SETTINGS_RECT;
-                    if Rect::new(lx, ly, lw, lh).contains(x_dip, y_dip) {
-                        self.notif.retry();
-                        self.notif_snap = self.notif.snapshot();
-                        return IslandAction::Redraw;
-                    }
-                    if Rect::new(rx, ry, rw, rh).contains(x_dip, y_dip) {
-                        return IslandAction::OpenSettings(URI_NOTIF_SETTINGS);
-                    }
-                    return IslandAction::None;
+                let [rx, ry, rw, rh] = [390.0, 0.0, 96.0, 24.0];
+                if Rect::new(rx, ry, rw, rh).contains(x_dip, y_dip) {
+                    crate::tray_apps::restore_all();
+                    self.tray_apps = crate::tray_apps::snapshot();
+                    self.tray_scroll = 0.0;
+                    return IslandAction::Redraw;
                 }
-                match self.notif_snap.state {
-                    NotifAccessState::NoIdentity | NotifAccessState::Denied => {
-                        let [sx, sy, sw, sh] = NOTIF_SETTINGS_RECT;
-                        let [cx, cy, cw, ch] = NOTIF_CENTER_RECT;
-                        if Rect::new(sx, sy, sw, sh).contains(x_dip, y_dip) {
-                            IslandAction::OpenSettings(URI_NOTIF_SETTINGS)
-                        } else if Rect::new(cx, cy, cw, ch).contains(x_dip, y_dip) {
-                            IslandAction::LaunchUri(URI_ACTION_CENTER)
-                        } else {
-                            IslandAction::None
-                        }
-                    }
-                    NotifAccessState::Unspecified => {
-                        let [ux, uy, uw, uh] = NOTIF_UNSPEC_CENTER_RECT;
-                        if Rect::new(ux, uy, uw, uh).contains(x_dip, y_dip) {
-                            IslandAction::LaunchUri(URI_ACTION_CENTER)
-                        } else {
-                            IslandAction::None
-                        }
-                    }
-                    NotifAccessState::Allowed if !self.notif_snap.store.is_empty() => {
-                        let [clx, cly, clw, clh] = NOTIF_CLEAR_RECT;
-                        if Rect::new(clx, cly, clw, clh).contains(x_dip, y_dip) {
-                            self.notif.clear_all();
-                            self.notif_snap = self.notif.snapshot();
-                            self.notif_scroll = 0.0;
-                            return IslandAction::Redraw;
-                        }
-                        if let Some(&(id, _)) = self
-                            .notif_dismiss_hits
-                            .iter()
-                            .find(|(_, r)| r.contains(x_dip, y_dip))
-                        {
-                            self.notif.dismiss(id);
-                            self.notif_snap = self.notif.snapshot();
-                            return IslandAction::Redraw;
-                        }
-                        IslandAction::None
-                    }
-                    _ => IslandAction::None,
+                if let Some((key, _)) = self
+                    .tray_restore_hits
+                    .iter()
+                    .find(|(_, r)| r.contains(x_dip, y_dip))
+                {
+                    let key = key.clone();
+                    crate::tray_apps::restore_app(&key);
+                    self.tray_apps = crate::tray_apps::snapshot();
+                    return IslandAction::Redraw;
                 }
+                IslandAction::None
             }
             IslandTabId::Calendar => {
                 let [px, py, pw, ph] = CAL_PREV_RECT;
@@ -1841,18 +1635,18 @@ impl IslandTabHost for IslandTabs {
                 false
             }
             IslandTabId::Notifications => {
-                if self.notif_snap.state != NotifAccessState::Allowed || self.notif_max_scroll <= 0.0 {
+                if self.tray_max_scroll <= 0.0 {
                     return false;
                 }
-                let prev = self.notif_scroll;
+                let prev = self.tray_scroll;
                 let notches = -(delta as f32 / 120.0);
                 let step = if notches.abs() < 0.01 {
                     if delta > 0 { -NOTIF_WHEEL_STEP } else { NOTIF_WHEEL_STEP }
                 } else {
                     notches * NOTIF_WHEEL_STEP
                 };
-                self.notif_scroll = (self.notif_scroll + step).clamp(0.0, self.notif_max_scroll);
-                (self.notif_scroll - prev).abs() > 0.1
+                self.tray_scroll = (self.tray_scroll + step).clamp(0.0, self.tray_max_scroll);
+                (self.tray_scroll - prev).abs() > 0.1
             }
             IslandTabId::Music | IslandTabId::HardwareMonitor => false,
         }
@@ -1864,7 +1658,7 @@ impl IslandTabRenderer for IslandTabs {
         let pal = Palette::for_mode(ctx.mode);
         match tab {
             IslandTabId::Music => self.draw_music(ui, &pal, ctx.reduce_motion),
-            IslandTabId::Notifications => self.draw_notifications(ui, &pal, ctx.reduce_motion),
+            IslandTabId::Notifications => self.draw_tray_apps(ui, &pal),
             IslandTabId::Calendar => self.draw_calendar(ui, &pal),
             IslandTabId::HardwareMonitor => self.draw_hwmon(ui, &pal, ctx.reduce_motion),
         }
@@ -1890,7 +1684,6 @@ impl IslandTabRenderer for IslandTabs {
     fn shutdown(&mut self) {
         self.open = false;
         self.hwmon.stop();
-        self.notif.shutdown();
         media_service::shutdown();
     }
 }

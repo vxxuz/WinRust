@@ -1667,7 +1667,7 @@ impl Settings {
             (Key::MenuBar, "Menu bar", None),
             (Key::MenuBarSolid, "Solid menu bar when a window is maximized", None),
             (Key::BatteryPct, "Battery percentage", Some("Shown in Control Center")),
-            (Key::TrayIcons, "Tray icons in the menu bar", None),
+            (Key::TrayIcons, "Background apps in Control Center & Dock", None),
             (Key::HideTaskbar, "Hide the Windows taskbar", None),
             (Key::Recents, "Show recent apps", None),
             (Key::WindowFan, "Fan out windows on hover", None),

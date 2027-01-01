@@ -1139,7 +1139,7 @@ fn dock_rows() -> Vec<Row> {
         Row::Switch(t!("Строка меню (нужен перезапуск)", "Menu bar (restart required)", ja: "メニューバー (再起動が必要)", pt: "Barra de menus (requer reinício)", zh: "菜单栏（需重启）").into(), dock_menu_bar_on, Op::DockMenuBar),
         Row::Switch(t!("Сплошная строка меню при разворачивании", "Solid menu bar when maximized", ja: "最大化時にメニューバーを不透明にする", pt: "Barra sólida ao maximizar janela", zh: "最大化窗口时菜单栏不透明").into(), dock_menu_bar_solid_on, Op::DockMenuBarSolid),
         Row::Switch(t!("Процент заряда батареи", "Battery percentage", ja: "バッテリー残量 (%)", pt: "Porcentagem da bateria", zh: "电池百分比").into(), dock_battery_pct_on, Op::DockBatteryPct),
-        Row::Switch(t!("Значки трея в строке меню", "Tray icons in menu bar", ja: "メニューバーにトレイアイコンを表示", pt: "Ícones da bandeja na barra de menus", zh: "菜单栏显示托盘图标").into(), dock_tray_icons_on, Op::DockTrayIcons),
+        Row::Switch(t!("Фоновые приложения в Пункте управления и доке", "Background apps in Control Center & Dock", ja: "コントロールセンターとドックのバックグラウンドアプリ", pt: "Apps em segundo plano na Central de Controle e Dock", zh: "控制中心与程序坞中的后台应用").into(), dock_tray_icons_on, Op::DockTrayIcons),
         Row::Switch(t!("Скрывать панель задач Windows", "Hide Windows taskbar", ja: "Windows タスクバーを隠す", pt: "Ocultar barra de tarefas do Windows", zh: "隐藏 Windows 任务栏").into(), dock_hide_taskbar_on, Op::DockHideTaskbar),
         Row::Switch(t!("Недавние приложения", "Show recent apps", ja: "最近使ったアプリを表示", pt: "Mostrar apps recentes", zh: "显示最近使用的应用").into(), dock_recents_on, Op::DockRecents),
         Row::Switch(t!("Веер окон при наведении", "Fan out windows on hover", ja: "ホバーでウィンドウを展開", pt: "Expandir janelas ao passar o mouse", zh: "悬停展开窗口").into(), dock_window_fan_on, Op::DockWindowFan),
